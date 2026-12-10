@@ -1,0 +1,19 @@
+Linux Kernel Security & System Hardening — licensing
+=====================================================
+
+This repository contains two kinds of material, licensed separately:
+
+1. Documentation (docs/, labs/*.md, diagrams/, README/ARCHITECTURE/CONTRIBUTING/
+   PROJECT_STATUS and other prose): Creative Commons Attribution-ShareAlike 4.0
+   International (CC BY-SA 4.0). https://creativecommons.org/licenses/by-sa/4.0/
+
+2. Source code (examples/, scripts/, configs/, tests/, tools/, labs/**/*.{sh,c,rs,py,go}):
+   - Linux kernel modules and eBPF programs that use GPL-only kernel symbols or
+     helpers: GNU General Public License v2.0 only (GPL-2.0-only), as required
+     by the kernel's module licensing rules.
+   - All other code: GPL-2.0-only OR MIT, at your option. Each file carries an
+     SPDX-License-Identifier header.
+
+Copyright (c) 2026 the project contributors.
+
+The owner may replace this file with their preferred licensing.
