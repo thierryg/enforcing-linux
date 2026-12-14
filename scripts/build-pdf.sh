@@ -88,6 +88,24 @@ COMMON=(
   --metadata=date:"$(date +%Y-%m-%d)"
 )
 
+# LaTeX engines: replace the few symbols DejaVu Serif/Mono lack, in temp copies
+# (sources are untouched). Copies keep their directory so relative paths resolve.
+glyph_fixup() {
+  local i=0 out=()
+  for f in "${SOURCES[@]}"; do
+    i=$((i + 1))
+    local tmp
+    tmp="$(dirname "$f")/.pdfbuild-$i-$(basename "$f")"
+    sed -e 's/✔/yes/g; s/✘/no/g; s/␟/<US>/g; s/✅/[done]/g; s/🟡/[partial]/g; s/⬜/[todo]/g; s/⛔/[n\/a]/g' "$f" >"$tmp"
+    out+=("$tmp")
+  done
+  SOURCES=("${out[@]}")
+  CLEANUP_COPIES=1
+}
+CLEANUP_COPIES=0
+case "$ENGINE" in xelatex|lualatex|pdflatex) glyph_fixup ;; esac
+trap 'rm -rf "$BUILD_DIR"; [ "$CLEANUP_COPIES" = 1 ] && rm -f "${SOURCES[@]}"' EXIT
+
 info "sources: ${#SOURCES[@]} file(s)"
 info "engine:  $ENGINE"
 

@@ -120,8 +120,9 @@ def cmd_glossary() -> int:
             if not m:
                 continue
             term, body = m.group(1).strip(), m.group(2).strip()
-            body = body.replace("](../", "](../")  # fragments live one level deeper
-            body = re.sub(r"\]\(\.\./\.\./", "](../", body)
+            # Fragment links are meant relative to docs/27-glossary/README.md; some
+            # authors wrote them relative to fragments/ (one level deeper): normalize.
+            body = re.sub(r"\]\(\.\./\.\./(\d\d-)", r"](../\1", body)
             terms.setdefault(term, [])
             if body not in terms[term]:
                 terms[term].append(body)
@@ -303,7 +304,7 @@ def cmd_linkcheck() -> int:
                 continue
             if in_fence:
                 continue
-            for m in LINK.finditer(line):
+            for m in LINK.finditer(re.sub(r"`[^`]*`", "", line)):
                 url = m.group(2)
                 if re.match(r"^[a-z]+:", url) or url.startswith("mailto:"):
                     continue
