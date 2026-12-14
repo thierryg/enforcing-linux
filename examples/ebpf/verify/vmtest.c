@@ -11,12 +11,15 @@
  *   vmtest test DIR       functional tests (tests.h): BPF_PROG_TEST_RUN with
  *                         crafted packets, and real cgroup attach for the
  *                         sock_addr / cgroup_skb examples
+ *   vmtest setuid         trigger helper: setresuid(65534) and exit
+ *                         (commit_creds() with a UID change, for trace-05)
  *   vmtest attach OBJ CMD [ARGS...]
  *                         load OBJ, auto-attach every program (SEC-based),
  *                         run CMD, count ring-buffer records
  *
  * Every result line starts with PASS / FAIL / SKIP so run-vm.sh can grep.
  */
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -220,6 +223,8 @@ int main(int argc, char **argv)
 		cmd_load(argv[2]);
 	else if (argc >= 3 && !strcmp(argv[1], "test"))
 		run_tests(argv[2]);
+	else if (argc >= 2 && !strcmp(argv[1], "setuid"))
+		return setresuid(65534, 65534, 65534) ? 1 : 0;
 	else if (argc >= 4 && !strcmp(argv[1], "attach"))
 		cmd_attach(argv[2], argv + 3);
 	else {

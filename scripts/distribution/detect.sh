@@ -171,7 +171,7 @@ lks_detect_init() {
                 else LKS_INIT=sysvinit-or-busybox; fi ;;
             busybox)      LKS_INIT=busybox ;;
             tini|dumb-init|sleep|bash|sh) LKS_INIT="container($comm)" ;;
-            "")           [[ -d $(lks__dp /run/openrc) ]] && LKS_INIT=openrc ;;
+            "")           if [[ -d $(lks__dp /run/openrc) ]]; then LKS_INIT=openrc; fi ;;
             *)            LKS_INIT=$comm ;;
         esac
     fi

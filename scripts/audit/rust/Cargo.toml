@@ -1,0 +1,15 @@
+[package]
+name = "lks-fsscan"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Read-only parallel SUID/SGID, world-writable and file-capability scanner (lks-audit companion)"
+license = "MIT"
+
+[dependencies]
+# Intentionally none: builds offline with the standard library only.
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"

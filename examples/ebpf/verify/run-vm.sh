@@ -16,6 +16,9 @@
 #   -f  only include example directories whose name matches REGEX
 #       (default: every examples/ebpf/*/ directory with a *.bpf.o)
 # Environment: LKS_VM_CACHE (default ${XDG_CACHE_HOME:-~/.cache}/lks-ebpf-vm)
+#              LKS_VM_EXTRA  optional directory copied to /extra in the guest;
+#                            /extra/run.sh is executed after the built-in tests
+#                            (used for the Rust/libbpf-rs loader test)
 #
 # Requirements: qemu-system-x86_64 (KVM used when /dev/kvm is writable, TCG
 # otherwise), busybox-static (/bin/busybox must be a static binary), cpio,
@@ -86,12 +89,18 @@ while IFS= read -r -d '' o; do
 done < <(find "$ebpf" -mindepth 2 -maxdepth 2 -name '*.bpf.o' -not -path '*/verify/*' -print0)
 (( nobj > 0 )) || die "no *.bpf.o found; run make in $ebpf first"
 
+if [[ -n ${LKS_VM_EXTRA:-} ]]; then
+	[[ -f $LKS_VM_EXTRA/run.sh ]] || die "LKS_VM_EXTRA must contain run.sh"
+	cp -r "$LKS_VM_EXTRA" "$stage/extra"
+fi
+
 # Optional attach-and-trigger smoke tests for tracing objects (if present).
+# trace-06 is load-tested only: it reports opens matching a .rodata prefix
+# that only its own loader sets.
 cat > "$stage/attach-tests" <<'EOF'
 trace-01-exec__trace_exec.bpf.o /bin/true
 trace-02-connect__trace_connect.bpf.o nc -w 1 127.0.0.1 9
-trace-06-file-open__trace_open.bpf.o cat /proc/version
-trace-05-cred-change__trace_cred.bpf.o unshare -U true
+trace-05-cred-change__trace_cred.bpf.o vmtest setuid
 trace-03-drop-reasons__drop_reasons.bpf.o nc -u -w 1 127.0.0.1 9
 trace-07-error-injection-demo__errinj.bpf.o unshare -U true
 EOF
@@ -118,6 +127,7 @@ echo "=== ATTACH SMOKE TESTS"
 while read -r obj cmd; do
 	[ -f "/obj/$obj" ] && vmtest attach "/obj/$obj" $cmd
 done < /attach-tests
+if [ -x /extra/run.sh ]; then echo "=== EXTRA TESTS"; /extra/run.sh; fi
 echo "=== VMTEST DONE"
 poweroff -f
 EOF
@@ -133,7 +143,7 @@ timeout "$timeout_s" qemu-system-x86_64 "${accel[@]}" -m 1024 -smp 2 \
 	-kernel "$kernel" -initrd "$stage.cpio.gz" \
 	-append "console=ttyS0 quiet panic=-1 lsm=lockdown,capability,landlock,yama,apparmor,bpf" \
 	-nographic -no-reboot -nic none </dev/null 2>&1 | tr -d '\r' | tee "$log" \
-	| grep -E '^(PASS|FAIL|SKIP|SUMMARY|===)' || true
+	| grep -E '^(PASS|FAIL|SKIP|SUMMARY|INFO|===)' || true
 
 grep -q '^=== VMTEST DONE' "$log" || die "guest did not finish (see $log)"
 fails=$(grep -c '^FAIL' "$log" || true)

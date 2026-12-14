@@ -1,0 +1,17 @@
+[package]
+name = "libbpf-rs-xdp-blocklist"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-2.0-only OR BSD-2-Clause"
+description = "Load examples/ebpf/xdp-01-blocklist with libbpf-rs and manage its LPM maps"
+publish = false
+
+[dependencies]
+# Pinned: the lab host has rustc 1.75; newer libbpf-rs releases raise the MSRV.
+libbpf-rs = "=0.23.3"
+# Static libelf + zlib so the binary can run in the busybox VM of examples/ebpf/verify.
+libbpf-sys = { version = "=1.4.5", features = ["static"] }
+
+[profile.release]
+overflow-checks = true
