@@ -146,7 +146,7 @@ if cl="$(read_first /proc/cmdline)"; then
         case "$w" in
             mitigations=off|nokaslr|nopti|nosmap|nosmep|noexec=off|selinux=0|apparmor=0|enforcing=0|\
             module.sig_enforce=0|lockdown=none|spectre_v2=off|spec_store_bypass_disable=off|init_on_alloc=0|\
-            slab_nomerge=0|page_poison=0|ima_appraise=off|efi=disable_early_pci_dma)
+            slab_merge|ima_appraise=off|efi=no_disable_early_pci_dma)
                 bad+="$w " ;;
         esac
     done

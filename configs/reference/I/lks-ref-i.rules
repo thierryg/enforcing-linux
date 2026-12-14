@@ -1,0 +1,71 @@
+## /etc/audit/rules.d/lks-ref-i.rules
+## LKS reference architecture I -- secure build server
+## Source: docs/23-reference-architectures/23.I-secure-build-server.md §10.
+## Syscall names exist on both x86_64 and aarch64, so the -F arch=b64 rules load on both.
+## Syntax: auditctl(8), audit.rules(7). Loaded by augenrules(8).
+## Replace 960 with the numeric UID of the CI runner account (id -u gitlab-runner, ...).
+## [LAB ONLY] Install: cp lks-ref-i.rules /etc/audit/rules.d/ && augenrules --load
+
+-D
+-b 16384
+## Failure mode 1 (printk). A build host may stop rather than build unaudited:
+## switch to -f 2 together with auditd.conf disk_full_action = halt if policy requires.
+-f 1
+--backlog_wait_time 60000
+## Continue past a watch whose parent directory is missing on this distribution.
+-c
+--loginuid-immutable
+-a always,exclude -F msgtype=CWD
+
+## --- Audit self-protection --------------------------------------------------------
+-w /etc/audit/ -p wa -k audit_config
+
+## --- Build-system trust anchors ------------------------------------------------------
+## CI runner registration and its configuration (token = ability to receive jobs)
+-w /etc/gitlab-runner/ -p wa -k runner_config
+-w /etc/buildkite-agent/ -p wa -k runner_config
+## Builder VM images and their definitions (golden, read-only images)
+-w /var/lib/lks-builders/images/ -p wa -k builder_image
+-w /etc/libvirt/ -p wa -k builder_image
+## Allowed-execution policy and integrity tooling
+-w /etc/fapolicyd/ -p wa -k exec_policy
+-w /etc/selinux/ -p wa -k mac_policy
+-w /etc/apparmor.d/ -p wa -k mac_policy
+## Verification material: trusted roots for cosign/sigstore, distro keyrings, PKCS#11 config
+-w /etc/containers/policy.json -p wa -k verify_policy
+-w /etc/containers/registries.d/ -p wa -k verify_policy
+-w /etc/pki/ -p wa -k trust_store
+-w /etc/ssl/ -p wa -k trust_store
+-w /etc/pkcs11/ -p wa -k pkcs11
+-w /etc/apt/trusted.gpg.d/ -p wa -k repo_keys
+-w /etc/pki/rpm-gpg/ -p wa -k repo_keys
+
+## --- Use of signing and attestation tools on this host (should be none: signing is
+## done by the separate signing service; any hit is an incident)
+-w /usr/bin/cosign -p x -k signing_tool
+-w /usr/bin/gpg -p x -k signing_tool
+-w /usr/bin/sbsign -p x -k signing_tool
+-w /usr/bin/pkcs11-tool -p x -k signing_tool
+
+## --- Identity and privilege ------------------------------------------------------------
+-w /etc/passwd -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/sudoers -p wa -k scope
+-w /etc/sudoers.d/ -p wa -k scope
+-w /etc/ssh/ -p wa -k sshd
+-a always,exit -F arch=b64 -S execve,execveat -F auid>=1000 -F auid!=unset -k user_exec
+
+## --- The runner account must not touch namespaces, mounts or ptrace outside its VM launcher
+-a always,exit -F arch=b64 -S unshare,setns,mount,umount2,pivot_root -F uid=960 -k runner_ns
+-a always,exit -F arch=b64 -S ptrace -k ptrace
+
+## --- Kernel code loading and replacement --------------------------------------------------
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+-a always,exit -F arch=b64 -S bpf -F success=1 -k bpf
+
+## --- Time (build timestamps and certificate validity depend on it) ------------------------
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time_change
+
+## Immutable until reboot (must be last)
+-e 2

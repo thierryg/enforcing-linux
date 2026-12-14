@@ -1,0 +1,39 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture H -- embedded Linux / IoT device (client-only)
+# Source: docs/23-reference-architectures/23.H-embedded-iot.md §5.
+# Replace the documentation prefixes (198.51.100.0/24, 2001:db8:200::/48) with the
+# backend and update-server ranges. Check: unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Load with: nft -f nftables.nft (or enable nftables.service in the image)
+
+flush ruleset                      # acceptable here: the device has no other ruleset owner
+
+table inet lks_dev {
+  set backend_v4 { type ipv4_addr; flags interval; elements = { 198.51.100.0/24 } }
+  set backend_v6 { type ipv6_addr; flags interval; elements = { 2001:db8:200::/48 } }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif "lo" accept
+    meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big } accept
+    udp sport 67 udp dport 68 accept              # DHCPv4 replies
+    udp sport 547 udp dport 546 accept            # DHCPv6 replies
+    limit rate 5/minute log prefix "lks-H drop in: " level info
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy drop;
+    ct state established,related accept
+    oif "lo" accept
+    meta l4proto ipv6-icmp accept
+    udp dport { 53, 67, 123, 547 } accept         # DNS, DHCPv4, NTP, DHCPv6
+    ip daddr @backend_v4 tcp dport 443 accept     # mTLS backend and update server
+    ip6 daddr @backend_v6 tcp dport 443 accept
+    limit rate 5/minute log prefix "lks-H drop out: " level info
+  }
+}

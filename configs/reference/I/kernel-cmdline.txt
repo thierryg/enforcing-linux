@@ -1,0 +1,47 @@
+# LKS reference architecture I -- secure build server: kernel command line
+# Source: docs/23-reference-architectures/23.I-secure-build-server.md §3.
+# All parameters: Documentation/admin-guide/kernel-parameters.txt (6.12, 7.4-rc6).
+# Join the non-comment lines with spaces.
+# RHEL/Fedora (BLS):  grubby --update-kernel=ALL --args="..."
+# Debian/Ubuntu:      GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub
+# UKI hosts:          /etc/kernel/cmdline, then rebuild the UKI (kernel-install / ukify)
+# [LAB ONLY] test on a VM with console access first.
+
+# SELinux distributions (RHEL 10, Fedora). AppArmor distributions (Debian, Ubuntu)
+# use: lsm=landlock,lockdown,yama,apparmor,bpf
+lsm=landlock,lockdown,yama,selinux,bpf
+
+# Root cannot modify the running kernel; only signed modules load.
+# "integrity" rather than "confidentiality": eBPF-based runtime detection stays usable.
+lockdown=integrity
+module.sig_enforce=1
+
+# Memory hardening.
+init_on_alloc=1
+init_on_free=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=1
+
+# Remove legacy and debug interfaces.
+vsyscall=none
+debugfs=off
+proc_mem.force_override=never
+# 64-bit only (x86_64; ignored elsewhere).
+ia32_emulation=0
+
+# Builder VMs execute third-party build scripts and test suites: treat them as hostile
+# guests. Disable SMT so that a guest cannot share a physical core with the host or
+# another job (cross-hyperthread side channels).
+mitigations=auto,nosmt
+
+# DMA isolation.
+iommu.strict=1
+iommu.passthrough=0
+
+# Panic on oops; pair with kernel.panic=10 (sysctl).
+oops=panic
+
+# Early audit.
+audit=1
+audit_backlog_limit=16384

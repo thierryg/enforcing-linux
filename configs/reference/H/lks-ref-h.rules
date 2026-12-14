@@ -1,0 +1,28 @@
+## /etc/audit/rules.d/lks-ref-h.rules
+## LKS reference architecture H -- embedded Linux / IoT device
+## Source: docs/23-reference-architectures/23.H-embedded-iot.md §10.
+## auditd is optional on small devices: without a daemon, kernel audit records go to
+## journald (and from there to the backend). With auditd, load with augenrules --load.
+## Syscall names exist in the generic (aarch64) table and on x86_64, so "-F arch=b64"
+## loads unchanged on both. IPE (type 1420) and LoadPin records are emitted by the
+## kernel regardless of these rules.
+## [LAB ONLY] Install: cp lks-ref-h.rules /etc/audit/rules.d/ && augenrules --load
+
+-D
+-b 1024
+-f 1
+
+## Configuration that may change on the writable partition
+-w /data/etc/ -p wa -k dev-config
+-w /etc/rauc/ -p wa -k update-config
+
+## Any exec by a logged-in user is unexpected on an appliance
+-a always,exit -F arch=b64 -S execve -F auid>=1000 -F auid!=unset -k interactive-exec
+
+## Mount changes, process inspection, clock tampering
+-a always,exit -F arch=b64 -S mount,umount2,pivot_root -k mount
+-a always,exit -F arch=b64 -S ptrace -k ptrace
+-a always,exit -F arch=b64 -S settimeofday,clock_settime -k time-change
+
+## Immutable until reboot (must be last)
+-e 2

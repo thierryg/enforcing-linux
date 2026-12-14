@@ -148,16 +148,45 @@ def cmd_glossary() -> int:
 
 
 # ---------------------------------------------------------------- bibliography
+# SPEC section 27 bibliography priorities; first matching rule wins (case-insensitive).
+BIB_CATEGORIES: list[tuple[str, tuple[str, ...]]] = [
+    ("01. Linux kernel documentation and source", ("kernel doc", "kernel source", "kconfig")),
+    ("02. Linux Security Modules (SELinux, AppArmor, TOMOYO, minor LSMs)",
+     ("lsm", "selinux", "apparmor", "tomoyo")),
+    ("03. Kernel hardening projects and patch sets", ("kspp", "pax", "grsecurity", "patch set",
+                                                      "patch series", "runtime integrity")),
+    ("04. Distribution security documentation", ("distribution", "package data")),
+    ("05. Manual pages", ("man page", "manual page")),
+    ("06. Official project repositories, tools and specifications",
+     ("project", "tool", "repositor", "librar", "specification", "netfilter", "user space",
+      "containers", "compiler", "driver subsystem", "devices", "test projects", "checkers")),
+    ("07. Vulnerabilities, advisories and incident analyses", ("vulnerab", "advisor", "nvd")),
+    ("08. Standards, government guidance and compliance (NIST, ANSSI, CIS, ISO, RFC)",
+     ("standard", "compliance", "rfc", "government", "baseline")),
+    ("09. Academic research and conference publications", ("academic", "research", "books",
+                                                           "principles and models")),
+    ("10. Articles (LWN and technical press)", ("article",)),
+]
+
+
+def bib_category(heading: str) -> str:
+    h = heading.lower()
+    for name, keys in BIB_CATEGORIES:
+        if any(k in h for k in keys):
+            return name
+    return "11. Other references"
+
+
 def cmd_bibliography() -> int:
     frag_dir = DOCS / "28-bibliography" / "fragments"
     cats: dict[str, dict[str, str]] = defaultdict(dict)
     keyed = re.compile(r"^\s*[-*]\s+\*\*\[([^\]]+)\]\*\*\s*(.+)$")
     for f in sorted(frag_dir.glob("*.md")):
-        cat = "General"
+        cat = "11. Other references"
         for line in f.read_text(encoding="utf-8").splitlines():
             h = HEADING.match(line)
             if h and len(h.group(1)) >= 2:
-                cat = h.group(2).strip()
+                cat = bib_category(h.group(2).strip())
                 continue
             m = keyed.match(line)
             if m:
@@ -170,7 +199,7 @@ def cmd_bibliography() -> int:
     out = ["# 28 — Bibliography", "",
            "*Merged from chapter fragments by `tools/doctools.py bibliography`. "
            "Entries marked `historical` document obsolete material deliberately.*", ""]
-    for cat in sorted(cats, key=str.lower):
+    for cat in sorted(cats):
         out += [f"## {cat}", ""]
         for key in sorted(cats[cat], key=str.lower):
             body = cats[cat][key]

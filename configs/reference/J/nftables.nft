@@ -1,0 +1,55 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture J -- confidential computing guest (single-workload VM)
+# Source: docs/23-reference-architectures/23.J-confidential-computing.md §5.
+# The virtual NIC, the virtual switch and everything beyond belong to the untrusted
+# host: this ruleset limits exposure, but confidentiality on the wire comes from TLS
+# terminated INSIDE the guest, never from the network.
+# Edit the define block; addresses are documentation prefixes (RFC 5737 / RFC 3849).
+# Check without root: unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Load: nft -f nftables.nft
+
+define FRONTEND_V4 = { 10.0.1.0/24 }          # load balancer / ingress subnet
+define BASTION_V4  = { 10.0.0.10 }            # break-glass SSH only (23.J §7)
+define APP_PORTS   = { 443 }
+define KBS_V4      = { 198.51.100.50 }        # attestation verifier / key broker service
+define DNS_V4      = { 168.63.129.16, 169.254.169.253 }   # provider resolvers: edit for your cloud
+define NTS_V4      = { 203.0.113.123 }        # NTS-authenticated time server
+define LOGHOST_V4  = { 10.0.3.14 }
+define DB_V4       = { 10.0.2.20 }            # workload back end
+
+flush ruleset                      # single-owner VM: no container engine or CNI tables
+
+table inet lks_cvm {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif "lo" accept
+    meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big } accept
+    ip saddr $FRONTEND_V4 tcp dport $APP_PORTS accept
+    ip saddr $BASTION_V4 tcp dport 22 accept
+    udp sport 67 udp dport 68 accept
+    limit rate 5/minute log prefix "lks-J drop in: " level info
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy drop;
+    ct state established,related accept
+    oif "lo" accept
+    meta l4proto ipv6-icmp accept
+    udp dport 67 accept
+    ip daddr $DNS_V4 udp dport 53 accept
+    ip daddr $DNS_V4 tcp dport 53 accept
+    ip daddr $NTS_V4 tcp dport 4460 accept     # NTS key establishment (RFC 8915)
+    ip daddr $NTS_V4 udp dport 123 accept
+    ip daddr $KBS_V4 tcp dport 443 accept      # evidence out, secrets in (TLS bound to the report)
+    ip daddr $LOGHOST_V4 tcp dport 6514 accept # syslog over TLS
+    ip daddr $DB_V4 tcp dport 5432 accept
+    limit rate 10/minute log prefix "lks-J drop out: " level info
+    reject with icmpx admin-prohibited
+  }
+}

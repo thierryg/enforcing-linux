@@ -181,7 +181,7 @@ with `.` in the `tar -C "$REPO" -cf - …` command, or `git clone` it inside the
 | 02 inspect kernel config | any (read-only, also safe on a host) | — | Read-only inspection |
 | 03, 04 SELinux | `fedora`, `rocky9`, `rocky10` | — | SELinux enforcing with the targeted policy and `selinux-policy-devel` |
 | 05, 06 AppArmor | `debian13`, `ubuntu2404` | — | AppArmor enabled by default |
-| 07 TOMOYO | `debian13` | snapshot first | Debian 13's kernel has `CONFIG_SECURITY_TOMOYO=y` and TOMOYO in the default active list (measured below); `tomoyo-tools` is packaged |
+| 07 TOMOYO | `debian13` | snapshot first | Debian 13's kernel has `CONFIG_SECURITY_TOMOYO=y` and TOMOYO in the default active list (measured below); `tomoyo-tools` was removed from Debian testing in 2024-12 and is not in Debian 13, so the lab builds the upstream tools from a checksum-pinned tarball |
 | 08 kernel lockdown | `debian13` or `ubuntu2404` | `--secure-boot` | Debian/Ubuntu kernels enter lockdown=integrity when booted with Secure Boot |
 | 09 module signing | `debian13`, `ubuntu2404` | `--secure-boot` | MOK enrollment and signature enforcement |
 | 10 secure C driver | any with matching headers | — | `insmod` of a lab module |
@@ -194,7 +194,7 @@ with `.` in the `tar -C "$REPO" -cf - …` command, or `git clone` it inside the
 | 18 nftables | any | — | Firewall changes with automatic rollback |
 | 19 auditd | any | — | `audit -e 2` makes rules immutable until reboot |
 | 20 OpenSCAP | `rocky9`/`rocky10` (best SSG coverage), `ubuntu2404`, `debian13` | — | SCAP content availability differs per distribution |
-| 21 IMA/EVM | `debian13` or `fedora` | `--secure-boot --tpm`, snapshot first | TPM PCR 10, appraisal can make the guest unbootable |
+| 21 IMA/EVM | `debian13` or `fedora` | `--secure-boot --tpm`, snapshot first; plus a second VM with `--uefi --tpm` (no Secure Boot) for the fix-mode part | TPM PCR 10; appraisal can make the guest unbootable; since `ima_appraise=fix` is ignored when booted with Secure Boot (`ima_appraise_parse_cmdline()`), fix mode needs a VM without it |
 | 22 kernel security audit | any (read-only) | — | |
 | 23 kernel CVE analysis | any | `--disk 40` if you clone a kernel tree | |
 | 24 remediation pipeline | `debian13` + `rocky10` | — | Audit → plan → apply → re-audit in a VM |

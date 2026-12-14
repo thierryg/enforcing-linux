@@ -1,0 +1,50 @@
+# Lab 24 - CI example (GitHub Actions). Copy to .github/workflows/lab24.yml to use it.
+# Every state change happens inside a disposable KVM guest created by
+# labs/common/vm/create-vm.sh; the runner itself is only audited, never remediated.
+name: lab24-remediation-pipeline
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["labs/lab-24-remediation-pipeline/**", "labs/lab-22-kernel-security-audit/**"]
+permissions:
+  contents: read
+jobs:
+  pipeline-in-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Static checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck python3
+          shellcheck -x -P labs/lab-24-remediation-pipeline labs/lab-24-remediation-pipeline/*.sh
+          python3 -m py_compile labs/lab-24-remediation-pipeline/pipeline/plan.py
+          labs/lab-24-remediation-pipeline/verify.sh
+      - name: Enable KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Install QEMU and cloud-init tooling
+        run: sudo apt-get install -y qemu-system-x86 qemu-utils genisoimage openssh-client
+      - name: Create the disposable VM
+        run: labs/common/vm/create-vm.sh --distro debian13 --name ci24 --memory 2048
+      - name: Copy the repository into the VM
+        run: tar -cf - . | labs/common/vm/ssh-vm.sh ci24 tar -C /home/lab -xf -
+      - name: Audit, plan, apply, re-audit, report (inside the VM)
+        run: |
+          labs/common/vm/ssh-vm.sh ci24 'cd ~/labs/lab-24-remediation-pipeline && sudo ./run.sh --apply all'
+          labs/common/vm/ssh-vm.sh ci24 'cd ~/labs/lab-24-remediation-pipeline && sudo ./verify.sh'
+          labs/common/vm/ssh-vm.sh ci24 'cat /var/tmp/lks-lab24/report.md' > report.md
+      - name: Idempotence - a second apply must be a no-op
+        run: labs/common/vm/ssh-vm.sh ci24 'cd ~/labs/lab-24-remediation-pipeline && sudo ./run.sh --apply apply' | tee second.log && grep -q 'nothing to do' second.log
+      - name: Rollback
+        run: labs/common/vm/ssh-vm.sh ci24 'cd ~/labs/lab-24-remediation-pipeline && sudo ./cleanup.sh'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab24-report
+          path: report.md
+      - name: Destroy the VM
+        if: always()
+        run: labs/common/vm/destroy-vm.sh ci24 || true

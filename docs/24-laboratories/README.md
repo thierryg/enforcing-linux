@@ -112,7 +112,7 @@ Full details (host packages, flags, snapshots, image verification, Vagrant alter
 | 18 | [nftables host firewall](../../labs/lab-18-nftables/README.md) | any | — | 1.5 h | intermediate | §11.1 · [10](../10-network-security/README.md) |
 | 19 | [auditd](../../labs/lab-19-auditd/README.md) | any | — | 1 h | intermediate | §14, §20 · [21](../21-audit/README.md) |
 | 20 | [OpenSCAP](../../labs/lab-20-openscap/README.md) | Rocky 9/10, Ubuntu 24.04, Debian 13 | — | 1.5 h | intermediate | §21 · [22](../22-compliance/README.md) |
-| 21 | [IMA/EVM](../../labs/lab-21-ima-evm/README.md) | Debian 13 / Fedora | `--secure-boot --tpm`, snapshot | 2 h | advanced | §16, §17 · [17](../17-secure-boot/README.md), [18](../18-filesystem-security/README.md) |
+| 21 | [IMA/EVM](../../labs/lab-21-ima-evm/README.md) | Debian 13 / Fedora | `--secure-boot --tpm` + a `--uefi --tpm` VM for fix mode, snapshot | 2 h | advanced | §16, §17 · [17](../17-secure-boot/README.md), [18](../18-filesystem-security/README.md) |
 | 22 | [Kernel security audit](../../labs/lab-22-kernel-security-audit/README.md) | any (read-only) | — | 45 min | beginner | §20.1 · [21](../21-audit/README.md) |
 | 23 | [Analyze a kernel CVE](../../labs/lab-23-kernel-cve-analysis/README.md) | any | `--disk 40` | 2 h | advanced | §19 · [21](../21-audit/README.md) |
 | 24 | [Automated remediation pipeline](../../labs/lab-24-remediation-pipeline/README.md) | Debian 13 + Rocky 10 | — | 2–3 h | advanced | §20, §21 · [21](../21-audit/README.md), [22](../22-compliance/README.md) |

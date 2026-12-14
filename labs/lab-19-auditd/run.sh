@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Lab 19 - auditd: install a rules.d file, load it with augenrules, trigger
+# each watched event, and query the results with ausearch and aureport.
+# [LAB ONLY] Changes the audit rules of the VM.
+#
+# Usage: sudo ./run.sh [--dry-run] [--i-am-in-a-lab-vm] <step>
+#   install    copy lks-lab19.rules to /etc/audit/rules.d/60-lks-lab19.rules,
+#              augenrules --check, augenrules --load, auditctl -l
+#   test       trigger one event per key (identity, sudoers, module, time,
+#              mount, root exec)
+#   report     ausearch -k lks_* and aureport summaries
+#   all        install, test, report
+#   immutable --yes-until-reboot
+#              OPTIONAL: add "-e 2". Rules then cannot change until reboot,
+#              and cleanup.sh cannot unload them. Never part of "all".
+set -euo pipefail
+# shellcheck source=../common/lib.sh
+. "$(dirname "$(readlink -f "$0")")/../common/lib.sh"
+lks_parse_common_args "$@"; set -- "${LKS_ARGS[@]+"${LKS_ARGS[@]}"}"
+
+HERE="$(dirname "$(readlink -f "$0")")"
+RULES_D=/etc/audit/rules.d
+DEST="$RULES_D/60-lks-lab19.rules"
+FINAL="$RULES_D/99-lks-lab19-finalize.rules"
+WORK="${LKS_LAB19_DIR:-/root/lks-lab19}"
+STEP="${1:-}"
+
+usage() { sed -n '6,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[[ -n "$STEP" ]] || usage
+
+lks_require_lab_vm      # before ANY state change
+lks_need_root
+[[ "$LKS_DRY_RUN" == 1 ]] || lks_need_cmd auditctl augenrules ausearch aureport
+
+audit_enabled() { auditctl -s 2>/dev/null | awk '$1=="enabled"{print $2}'; }
+
+step_install() {
+    if [[ "$LKS_DRY_RUN" != 1 && "$(audit_enabled)" == 2 ]]; then
+        lks_die "audit rules are immutable (enabled 2): reboot first"
+    fi
+    if [[ "$LKS_DRY_RUN" != 1 ]] && ! systemctl is-active --quiet auditd; then
+        lks_warn "auditd is not running: records go to the kernel log only (systemctl enable --now auditd)"
+    fi
+    lks_run install -m 0640 -o root -g root "$HERE/lks-lab19.rules" "$DEST"
+    # --check: report whether the compiled rules differ from /etc/audit/audit.rules
+    lks_run augenrules --check || true
+    lks_run augenrules --load
+    if [[ "$LKS_DRY_RUN" != 1 ]]; then
+        lks_log "loaded lab rules: $(auditctl -l | grep -c 'lks_') (expected 18)"
+        auditctl -l | grep 'lks_'
+        auditctl -s
+    fi
+}
+
+step_test() {
+    local auid; auid="$(cat /proc/self/loginuid 2>/dev/null || echo 4294967295)"
+    if [[ "$auid" == 4294967295 || "$auid" -lt 1000 ]]; then
+        lks_warn "loginuid is $auid: the auid>=1000 rules (lks_root_exec, lks_mount) will not match.
+       Log in as a normal user and use sudo (pam_loginuid sets the auid at login)."
+    fi
+    lks_run install -d -m 0700 "$WORK" "$WORK/mnt"
+    lks_log "identity: create and delete a system account"
+    lks_run useradd -r -M -s /usr/sbin/nologin lks-audit-probe
+    lks_run userdel lks-audit-probe
+    lks_log "sudoers: create and remove a drop-in"
+    lks_run install -m 0440 /dev/null /etc/sudoers.d/lks-lab19-probe
+    lks_run rm -f /etc/sudoers.d/lks-lab19-probe
+    lks_log "modules: load and unload the 'dummy' network driver if the kernel ships it"
+    if [[ "$LKS_DRY_RUN" == 1 ]] || modinfo dummy >/dev/null 2>&1; then
+        if [[ "$LKS_DRY_RUN" == 1 ]] || ! lsmod | grep -qw dummy; then
+            lks_run modprobe dummy
+            lks_run modprobe -r dummy
+        fi
+    else
+        lks_warn "no 'dummy' module in this kernel: run any modprobe/rmmod pair by hand"
+    fi
+    lks_log "time: set the clock to the current second (clock_settime)"
+    lks_run date -s "@$(date +%s)"
+    lks_log "mount: tmpfs on $WORK/mnt"
+    lks_run mount -t tmpfs -o size=1m lks19 "$WORK/mnt"
+    lks_run umount "$WORK/mnt"
+    lks_log "root exec: every command above ran with euid 0 under your auid"
+}
+
+step_report() {
+    if [[ "$LKS_DRY_RUN" == 1 ]]; then
+        printf '[dry-run] ausearch -k lks_<key> -ts recent -i ; aureport -k --summary -i ; aureport --summary\n'
+        return 0
+    fi
+    local k
+    for k in lks_identity lks_sudoers lks_modules lks_time lks_mount lks_root_exec; do
+        printf '\n===== %s: %s event(s) in the last 10 minutes =====\n' "$k" \
+            "$(ausearch -k "$k" -ts recent 2>/dev/null | grep -c '^----' || true)"
+        ausearch -k "$k" -ts recent --format text 2>/dev/null | tail -n 3 || true
+    done
+    printf '\n===== aureport -k --summary (today) =====\n'
+    aureport -k --summary -ts today -i 2>/dev/null | head -n 15 || true
+    printf '\n===== aureport --failed --summary (today) =====\n'
+    aureport --failed --summary -ts today 2>/dev/null | head -n 12 || true
+}
+
+step_immutable() {
+    [[ "${2:-}" == --yes-until-reboot ]] || lks_die "immutable mode freezes audit rules until the next reboot.
+       cleanup.sh will not be able to unload them. Re-run: sudo $0 immutable --yes-until-reboot"
+    lks_warn "making audit rules immutable: only a reboot can change them now"
+    if [[ "$LKS_DRY_RUN" == 1 ]]; then
+        printf '[dry-run] printf "%%s\\n" "-e 2" > %s\n' "$FINAL"
+    else
+        printf '## generated by lab 19 run.sh: lock the rules until reboot\n-e 2\n' > "$FINAL"
+        chmod 0640 "$FINAL"
+    fi
+    lks_run augenrules --load
+    [[ "$LKS_DRY_RUN" == 1 ]] || auditctl -s | grep -E '^enabled'
+}
+
+case "$STEP" in
+    install)   step_install ;;
+    test)      step_test ;;
+    report)    step_report ;;
+    all)       step_install; step_test; sleep 1; step_report ;;
+    immutable) step_immutable "$@" ;;
+    *)         usage ;;
+esac

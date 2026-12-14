@@ -1,0 +1,130 @@
+#!/usr/sbin/nft -f
+# Lab 18 - host firewall for a lab VM: one inet table (IPv4 + IPv6), default
+# deny inbound, stateful, ICMP/ICMPv6 essentials, reverse-path anti-spoofing,
+# rate-limited SSH with a dynamic blocklist, sets, rate-limited logging.
+# [LAB ONLY] Load with run.sh, which arms an automatic rollback first.
+#
+# Check without loading (needs CAP_NET_ADMIN, or an unprivileged user+net
+# namespace):   unshare -rn nft -c -f ruleset.nft
+#
+# The "table + delete table" idiom makes the file idempotent: it replaces only
+# this table and leaves other tables (firewalld, Docker, libvirt) untouched.
+table inet lks_filter
+delete table inet lks_filter
+
+table inet lks_filter {
+    # Networks allowed to reach sshd. 10.0.0.0/8 covers QEMU user networking
+    # (10.0.2.0/24) and the lab test namespace (10.200.18.0/24).
+    set ssh_allow_v4 {
+        type ipv4_addr
+        flags interval
+        elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }
+    }
+    set ssh_allow_v6 {
+        type ipv6_addr
+        flags interval
+        elements = { fc00::/7, fe80::/10 }
+    }
+
+    # Public TCP services. 8080 is the lab test listener.
+    set tcp_open {
+        type inet_service
+        elements = { 80, 443, 8080 }
+    }
+
+    # Dynamic sets: per-source SSH rate meter, and sources blocked for 10 min.
+    set ssh_meter_v4 {
+        type ipv4_addr
+        size 65535
+        flags dynamic, timeout
+        timeout 1m
+    }
+    set ssh_meter_v6 {
+        type ipv6_addr
+        size 65535
+        flags dynamic, timeout
+        timeout 1m
+    }
+    set ssh_block_v4 {
+        type ipv4_addr
+        size 65535
+        flags dynamic, timeout
+        timeout 10m
+    }
+    set ssh_block_v6 {
+        type ipv6_addr
+        size 65535
+        flags dynamic, timeout
+        timeout 10m
+    }
+
+    # Anti-spoofing (strict reverse-path filter, RFC 3704): drop a packet if
+    # the route back to its source does not leave through the interface it
+    # arrived on. Replaces net.ipv4.conf.*.rp_filter and also covers IPv6.
+    chain prerouting {
+        type filter hook prerouting priority filter; policy accept;
+        fib saddr . iif oif missing limit rate 5/minute log prefix "lks-rpf: " level warn
+        fib saddr . iif oif missing counter drop
+    }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif "lo" accept
+        iif != "lo" ip daddr 127.0.0.0/8 counter drop
+        iif != "lo" ip6 daddr ::1 counter drop
+
+        ct state vmap { established : accept, related : accept, invalid : drop }
+
+        ip saddr @ssh_block_v4 counter drop
+        ip6 saddr @ssh_block_v6 counter drop
+
+        meta l4proto icmp jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        tcp dport 22 ct state new jump ssh_in
+        tcp dport @tcp_open ct state new counter accept
+
+        limit rate 10/minute burst 5 packets log prefix "lks-in-drop: " level info
+        counter
+    }
+
+    chain icmp_in {
+        # Errors (including fragmentation-needed, PMTUD) usually arrive as
+        # "related"; accept them explicitly as well.
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+
+    chain icmpv6_in {
+        # RFC 4890: never drop these, or IPv6 breaks (PMTUD needs packet-too-big).
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        # Neighbor Discovery and Router Advertisements must come from the link:
+        # a hop limit of 255 proves they were not routed (RFC 4861).
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } ip6 hoplimit 255 accept
+        # Multicast Listener Discovery, link-local only.
+        icmpv6 type { mld-listener-query, mld-listener-report, mld2-listener-report } ip6 saddr fe80::/10 accept
+        icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+
+    chain ssh_in {
+        ip saddr != @ssh_allow_v4 counter drop
+        ip6 saddr != @ssh_allow_v6 counter drop
+        # More than 6 new connections per minute from one source: block it.
+        update @ssh_meter_v4 { ip saddr limit rate over 6/minute burst 6 packets } add @ssh_block_v4 { ip saddr } log prefix "lks-ssh-block: " level warn drop
+        update @ssh_meter_v6 { ip6 saddr limit rate over 6/minute burst 6 packets } add @ssh_block_v6 { ip6 saddr } log prefix "lks-ssh-block: " level warn drop
+        counter accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        # A host firewall routes nothing. See ../../examples/nftables/ for routers.
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+        # Egress filtering is exercise 2 of the lab README.
+    }
+}

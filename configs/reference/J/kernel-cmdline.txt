@@ -1,0 +1,52 @@
+# LKS reference architecture J -- confidential computing guest: kernel command line
+# Source: docs/23-reference-architectures/23.J-confidential-computing.md §3.
+# All parameters: Documentation/admin-guide/kernel-parameters.txt (6.12, 7.4-rc6).
+#
+# In a CC guest the command line must be MEASURED, otherwise the host can change it.
+# Put it in the .cmdline section of a Unified Kernel Image (UKI): systemd-stub measures
+# the UKI sections into TPM PCR 11 (vTPM) and the firmware measures the UKI into the
+# CC event log (SNP launch digest / TDX RTMR / CCA REM). systemd-stub ignores a
+# command line passed by the boot loader when Secure Boot is on and the UKI has .cmdline.
+#   echo "<joined line>" > /etc/kernel/cmdline   then rebuild the UKI (ukify / kernel-install)
+# Join the non-comment lines with spaces.
+# [LAB ONLY] test in a non-confidential VM first, then in an SNP/TDX guest.
+
+# Major LSM: SELinux on RHEL/Fedora/Azure Linux style images; AppArmor images
+# (Ubuntu CVM) use: lsm=landlock,lockdown,yama,apparmor,bpf
+lsm=landlock,lockdown,yama,selinux,bpf
+
+# Root inside the guest must not read kernel memory (dm-crypt volume keys, keyrings).
+lockdown=confidentiality
+module.sig_enforce=1
+
+# Memory hardening.
+init_on_alloc=1
+init_on_free=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=1
+
+# Remove legacy and debug interfaces.
+vsyscall=none
+debugfs=off
+proc_mem.force_override=never
+ia32_emulation=0
+
+# The serial console is read by the host: keep it for boot diagnostics, but print
+# nothing sensitive and keep the level low. Never use "debug" or "ignore_loglevel".
+console=ttyS0
+loglevel=4
+
+# Panic on oops; pair with kernel.panic=10 (sysctl).
+oops=panic
+
+# Early audit.
+audit=1
+audit_backlog_limit=8192
+
+# Root: LUKS2 volume unlocked in the initramfs with a key released after attestation
+# (vTPM-sealed via systemd-cryptenroll, or fetched from a key broker). The UUID is a
+# placeholder. rd.luks.* are read by systemd-cryptsetup-generator(8) in the initramfs,
+# not by the kernel; tpm2-device=auto is a crypttab(5) option.
+rd.luks.uuid=REPLACE_WITH_LUKS_UUID
+rd.luks.options=tpm2-device=auto

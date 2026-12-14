@@ -1,0 +1,7 @@
+# Lab 17 - a minimal image that reports the isolation it runs under.
+# Build (as the rootless lab user):  podman build -t localhost/lks-probe:17 .
+FROM docker.io/library/alpine:3.22
+RUN adduser -D -H -u 10001 probe
+COPY --chmod=0555 probe.sh /usr/local/bin/probe.sh
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/probe.sh"]

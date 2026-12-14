@@ -1,0 +1,34 @@
+# lks-lab21.policy - custom IMA policy for lab 21 (template; run.sh renders it).
+# [LAB ONLY] Writing this file to /sys/kernel/security/ima/policy REPLACES the
+# boot-time built-in policy (ima_policy=tcb) for the rest of the boot. Without
+# CONFIG_IMA_WRITE_POLICY (Debian 13, Ubuntu: not set) it can be written ONCE per boot.
+#
+# @FSUUID@ is replaced by the UUID of the lab's loop-mounted ext4 filesystem, so the
+# APPRAISE rule can never block a file of the root filesystem: a typo here cannot make
+# the VM unbootable. Grammar: Documentation/ABI/testing/ima_policy.
+#
+# 1. Never measure or appraise pseudo filesystems (magic numbers from <linux/magic.h>).
+dont_measure fsmagic=0x9fa0
+dont_measure fsmagic=0x62656572
+dont_measure fsmagic=0x64626720
+dont_measure fsmagic=0x01021994
+dont_measure fsmagic=0x858458f6
+dont_measure fsmagic=0x73636673
+dont_measure fsmagic=0x27e0eb
+dont_measure fsmagic=0x63677270
+dont_measure fsmagic=0x6e736673
+dont_measure fsmagic=0xde5e81e4
+dont_measure fsmagic=0x1cd1
+dont_measure fsmagic=0x42494e4d
+# 2. Keep measuring what the tcb policy measured (executables, mmap'ed code, modules,
+#    firmware, the policy itself) so PCR 10 keeps growing after the switch.
+measure func=BPRM_CHECK mask=MAY_EXEC
+measure func=MMAP_CHECK mask=MAY_EXEC
+measure func=MODULE_CHECK
+measure func=FIRMWARE_CHECK
+measure func=POLICY_CHECK
+# 3. Appraise and audit executions from the lab filesystem ONLY (hash or signature
+#    in security.ima; ima_appraise defaults to enforce, so a bad or missing value
+#    means execve() fails with EACCES).
+audit func=BPRM_CHECK fsuuid=@FSUUID@
+appraise func=BPRM_CHECK fsuuid=@FSUUID@

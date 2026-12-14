@@ -1,0 +1,34 @@
+# LKS reference architecture H -- embedded Linux / IoT device: kernel command line
+# Source: docs/23-reference-architectures/23.H-embedded-iot.md §3.
+# On this architecture the command line is NOT taken from the bootloader: it is
+# compiled into the signed kernel with CONFIG_CMDLINE and CONFIG_CMDLINE_FORCE=y
+# (see kernel-hardening.cfg), so U-Boot "bootargs" are ignored. This file documents
+# each parameter; join the non-comment lines with spaces to build CONFIG_CMDLINE.
+# Parameters: Documentation/admin-guide/kernel-parameters.txt and
+# Documentation/admin-guide/device-mapper/dm-init.rst (6.12, 7.4-rc6).
+# [LAB ONLY] boot development images with a different, console-enabled build.
+
+# No kernel console on the UART in production (development builds use console=ttyS0/ttyAMA0).
+console=null
+
+# LSM order: Landlock, Lockdown, Yama, LoadPin, IPE. Add smack or selinux if chosen (23.H §4).
+lsm=landlock,lockdown,yama,loadpin,ipe
+
+# Root cannot read or modify kernel memory (redundant with
+# CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY, kept for documentation).
+lockdown=confidentiality
+
+# Verified root without an initramfs (CONFIG_DM_INIT). Format from dm-init.rst:
+#   dm-mod.create="<name>,<uuid>,<minor>,<flags>,<table>"
+# Example (values come from "veritysetup format" at image build time):
+#   dm-mod.create="vroot,,,ro,0 1638400 verity 1 /dev/mmcblk0p2 /dev/mmcblk0p3 4096 4096 204800 1 sha256 <roothash> <salt> 1 panic_on_corruption"
+# panic_on_corruption + the watchdog + U-Boot boot counting turn a tampered block into
+# a reboot into the other A/B slot.
+dm-mod.create=REPLACE_WITH_VERITY_TABLE
+root=/dev/dm-0
+ro
+
+# Optional (set through kernel-hardening.cfg instead when possible):
+#   init_on_alloc=1 init_on_free=1   -> CONFIG_INIT_ON_ALLOC_DEFAULT_ON / _FREE_DEFAULT_ON
+#   loadpin.enforce=1                 -> CONFIG_SECURITY_LOADPIN_ENFORCE
+#   panic=5 oops=panic                -> CONFIG_PANIC_TIMEOUT=5 / CONFIG_PANIC_ON_OOPS

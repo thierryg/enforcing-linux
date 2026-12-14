@@ -1,0 +1,70 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture I -- secure build server (host of ephemeral builder VMs)
+# Source: docs/23-reference-architectures/23.I-secure-build-server.md §5.
+# Design: builders sit on an isolated bridge (lksbr0) and can reach ONLY the
+# dependency proxy on the host (hermetic network). The host itself talks to the CI
+# coordinator, the internal artifact repository, the signing service and the log host.
+# Edit the define block; addresses are documentation prefixes (RFC 5737 / RFC 3849).
+# Check without root: unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Load: nft -f nftables.nft  (/etc/nftables.conf or /etc/sysconfig/nftables.conf)
+# If libvirt manages lksbr0, keep its own table: this file does not flush other tables.
+
+define BUILDER_IF    = "lksbr0"
+define BUILDER_NET4  = 192.168.122.0/24
+define PROXY_PORT    = 3128                       # dependency proxy / artifact cache on the host
+define ADMIN_V4      = { 192.0.2.10, 192.0.2.11 } # bastions
+define ADMIN_V6      = { 2001:db8:0:10::10 }
+define CI_V4         = { 198.51.100.20 }          # CI coordinator (GitLab, Buildkite, ...)
+define ARTIFACT_V4   = { 198.51.100.30 }          # internal artifact repository / registry
+define SIGNER_V4     = { 198.51.100.40 }          # signing service (HSM front end)
+define UPSTREAM_V4   = { 203.0.113.0/24 }         # vetted upstream mirrors (proxy egress only)
+define DNS_V4        = { 192.0.2.53 }
+define NTP_V4        = { 192.0.2.123 }
+define LOGHOST_V4    = { 192.0.2.140 }
+define PROXY_UID     = 961                        # numeric UID of the proxy account (id -u lks-proxy)
+
+table inet lks_build
+delete table inet lks_build
+
+table inet lks_build {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif "lo" accept
+    meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big } accept
+    ip saddr $ADMIN_V4 tcp dport 22 accept
+    ip6 saddr $ADMIN_V6 tcp dport 22 accept
+    # Builders: DHCP from the host and the dependency proxy, nothing else
+    iifname $BUILDER_IF udp dport 67 accept
+    iifname $BUILDER_IF ip saddr $BUILDER_NET4 tcp dport $PROXY_PORT accept
+    iifname $BUILDER_IF limit rate 10/minute log prefix "lks-I builder->host: " level info
+    iifname $BUILDER_IF drop
+    limit rate 5/minute log prefix "lks-I drop in: " level info
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    # No routing for builders: a build step cannot reach the network directly.
+    limit rate 10/minute log prefix "lks-I fwd: " level info
+  }
+
+  chain output {
+    type filter hook output priority filter; policy drop;
+    ct state established,related accept
+    oif "lo" accept
+    meta l4proto ipv6-icmp accept
+    oifname $BUILDER_IF accept                     # DHCP offers and proxy replies to builders
+    ip daddr $DNS_V4 udp dport 53 accept
+    ip daddr $DNS_V4 tcp dport 53 accept
+    ip daddr $NTP_V4 udp dport 123 accept
+    ip daddr $LOGHOST_V4 tcp dport 6514 accept     # syslog over TLS
+    ip daddr $CI_V4 tcp dport 443 accept           # runner polls for jobs, uploads logs
+    ip daddr $ARTIFACT_V4 tcp dport 443 accept     # pull pinned inputs, push outputs
+    ip daddr $SIGNER_V4 tcp dport 443 accept       # submit digests for signing
+    # Only the proxy account fetches from upstream mirrors (UID-matched egress)
+    meta skuid $PROXY_UID ip daddr $UPSTREAM_V4 tcp dport 443 accept
+    limit rate 10/minute log prefix "lks-I drop out: " level info
+    reject with icmpx admin-prohibited
+  }
+}

@@ -1,0 +1,39 @@
+# Lab 24 - optional Ansible variant of the 'apply' stage. [LAB ONLY]
+# It consumes the SAME plan.json that run.sh produced, so planning stays in one place.
+#   ansible-playbook -i lab-vm, -u lab -b ansible-sysctl.yml -e plan=/var/tmp/lks-lab24/plan.json --check --diff
+#   (drop --check to apply; the play refuses to run outside a VM)
+# Requires the ansible.posix collection (ansible-galaxy collection install ansible.posix).
+- name: Apply lab 24 sysctl plan
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    plan: /var/tmp/lks-lab24/plan.json
+    dropin: /etc/sysctl.d/99-lks-lab24-ansible.conf
+  tasks:
+    - name: Refuse to run outside a virtual machine
+      ansible.builtin.assert:
+        that:
+          - ansible_virtualization_role == "guest"
+          - ansible_virtualization_type not in ["docker", "podman", "lxc", "container"]
+        fail_msg: "lab 24: refusing to change state outside a VM"
+
+    - name: Load the plan produced by plan.py
+      ansible.builtin.set_fact:
+        lks_plan: "{{ lookup('ansible.builtin.file', plan) | from_json }}"
+
+    - name: Write each planned key to the drop-in and load it
+      ansible.posix.sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        sysctl_file: "{{ dropin }}"
+        state: present
+        reload: true
+      loop: "{{ lks_plan.actions }}"
+      loop_control:
+        label: "{{ item.key }}={{ item.value }} ({{ item.check_id }})"
+
+    - name: Show what stays manual
+      ansible.builtin.debug:
+        msg: "MANUAL {{ item.key }}: {{ item.reason }}"
+      loop: "{{ lks_plan.manual }}"
