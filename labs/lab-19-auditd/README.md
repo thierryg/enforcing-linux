@@ -33,7 +33,7 @@
 
 - VM: `labs/common/vm/create-vm.sh --distro debian13 --name lab19` (or `rocky9`), log in as `lab` with `labs/common/vm/ssh-vm.sh lab19`, then use `sudo`. Logging in sets your **login UID** through `pam_loginuid` (it is in the sshd and login PAM stacks of every distribution here). `sudo` does not change it, so the root commands of the lab are attributed to `lab` (auid 1000). A root shell from the VM console has auid 0, and the `auid>=1000` rules will not match it.
 - No other tool owns the audit rules (on Rocky, nothing but auditd does by default; on Ubuntu, Ubuntu Pro USG/CIS tooling may install its own rules.d files: list `/etc/audit/rules.d/` first).
-- Background: [docs/14 observability](../../docs/14-observability-tracing/README.md) and [docs/16 user-space hardening](../../docs/16-userspace-hardening/README.md) (auditd section).
+- Background: [docs/14 observability](../../docs/12-ftrace-tracing/README.md) and [docs/16 user-space hardening](../../docs/16-userspace-hardening/README.md) (auditd section).
 
 ## 3. Required packages
 

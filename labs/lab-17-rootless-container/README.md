@@ -34,7 +34,7 @@
 - VMs: `labs/common/vm/create-vm.sh --distro fedora --name lab17f` and `--distro debian13 --name lab17d`. Run the same lab on both and compare section 8.
 - Network access from the VM to `docker.io` (the probe image is built `FROM docker.io/library/alpine:3.22`).
 - cgroup v2 (default on every listed release). Podman 6 refuses to run on cgroup v1.
-- Background: [docs/09 namespaces and cgroups](../../docs/09-namespaces-cgroups/README.md), [docs/18 container security](../../docs/18-container-security/README.md), [configs/containers/](../../configs/containers/).
+- Background: [docs/09 namespaces and cgroups](../../docs/19-containers/README.md), [docs/18 container security](../../docs/19-containers/README.md), [configs/containers/](../../configs/containers/).
 
 ## 3. Required packages
 

@@ -32,7 +32,7 @@
 
 - VM: `labs/common/vm/create-vm.sh --distro rocky9 --name lab20`. Snapshot it (or plan to destroy it) before any `--remediate` run: CIS and ANSSI remediation changes sshd, PAM, password policy, sysctls, mount options, audit rules, and can lock out the `lab` user (for example by requiring password aging or disabling some SSH settings).
 - Debian 13 and Ubuntu 24.04: outbound HTTPS to `github.com` for the upstream content zip (about 213 MB), or a copy you place with `--content`.
-- Background: [docs/21 compliance](../../docs/21-compliance-baselines/README.md) and [docs/16 user-space hardening](../../docs/16-userspace-hardening/README.md) (OpenSCAP section), [scripts/audit/lks-audit](../../scripts/audit/).
+- Background: [docs/21 compliance](../../docs/22-compliance/README.md) and [docs/16 user-space hardening](../../docs/16-userspace-hardening/README.md) (OpenSCAP section), [scripts/audit/lks-audit](../../scripts/audit/).
 
 ## 3. Required packages
 

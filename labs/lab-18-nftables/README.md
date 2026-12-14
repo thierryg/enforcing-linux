@@ -36,7 +36,7 @@
 - VM: `labs/common/vm/create-vm.sh --distro debian13 --name lab18`, then `labs/common/vm/ssh-vm.sh lab18`. QEMU user networking connects you from `10.0.2.2`, which is inside `@ssh_allow_v4` (10.0.0.0/8). If your VM uses another network, add it to the set **before** applying.
 - **Keep a second SSH session open.** The rollback timer is the safety net; the second session is the way to type `confirm`.
 - Rocky/Fedora: firewalld is active and owns `table inet firewalld`. Every base chain on a hook sees the packet, and a drop in any of them is final, so two firewalls add up. `run.sh apply` refuses to run next to firewalld unless you pass `--stop-firewalld`.
-- Background: [docs/11 network security](../../docs/11-network-security/README.md) and the reference rulesets in [examples/nftables/](../../examples/nftables/).
+- Background: [docs/11 network security](../../docs/10-network-security/README.md) and the reference rulesets in [examples/nftables/](../../examples/nftables/).
 
 ## 3. Required packages
 
