@@ -226,7 +226,7 @@ Compose v2.24.6, runc 1.1.12, gcc 11.4.0. Earlier checks (2026-12-10) are in
 
 Open `[VERIFY]`/`[UNVERIFIED]` items, found with
 `grep -oE '\[VERIFY|\[UNVERIFIED' docs/19-containers/*.md`: **100 in section files** (99
-`[VERIFY]`, 1 `[UNVERIFIED]`), plus the header item on this page and those in the table above.
+`[VERIFY]`, 1 `[UNVERIFIED]`), plus the header item on this page and 7 in the Distribution notes above, **108 in total**.
 
 | File | Open | Topics |
 |---|---|---|

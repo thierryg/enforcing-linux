@@ -16,9 +16,9 @@
 | 17.7 | [17.7-ima-evm.md](17.7-ima-evm.md) | IMA measurement, appraisal and audit, templates, policies, keyrings; EVM |
 | 17.8 | [17.8-dm-verity-fs-verity.md](17.8-dm-verity-fs-verity.md) | dm-verity (block level), fs-verity (file level), signatures, IPE |
 | 17.9 | [17.9-firmware-supply-chain.md](17.9-firmware-supply-chain.md) | Firmware integrity, fwupd/LVFS, HSI, capsule updates, SBOM, firmware supply chain incidents |
-| 17.10 | [17.10-trust-relationships.md](17.10-trust-relationships.md) | Secure Boot ↔ lockdown ↔ module signing ↔ IMA appraisal: how the pieces depend on each other |
-| 17.11 | [17.11-distribution-notes.md](17.11-distribution-notes.md) | Per-distribution defaults and commands |
-| 17.12 | [17.12-security-analysis-verification.md](17.12-security-analysis-verification.md) | Security analysis, practical verification procedure, verification log, references |
+| — | [Security analysis](#security-analysis) | Secure Boot ↔ lockdown ↔ module signing ↔ IMA appraisal: how the pieces depend on each other |
+| — | [Distribution notes](#distribution-notes) | Per-distribution defaults and commands |
+| — | [Verification log](#verification-log) | Security analysis, practical verification procedure, verification log, references |
 
 Related material: kernel lockdown and the LSM framework ([04 LSM](../04-lsm/README.md)), kernel configuration ([03 Kernel hardening](../03-kernel-hardening/README.md)), storage encryption and verity at the filesystem level ([18 Filesystem security](../18-filesystem-security/README.md)), confidential computing attestation ([20 Virtualization](../20-virtualization/README.md)), Lab 9 "sign a kernel module" and Lab 21 "IMA/EVM" ([24 Laboratories](../24-laboratories/README.md)).
 
@@ -40,7 +40,7 @@ Code and configuration owned by this chapter:
 | **Runtime integrity** | "Is the file I am about to execute/mmap/load the one I expect?" | IMA appraisal, EVM, dm-verity, fs-verity, IPE | **Yes**, at the hook or block layer |
 | **Kernel self-protection after boot** | "Can root modify the running kernel?" | Lockdown LSM, module signature enforcement, kexec signature verification | **Yes** |
 
-The four properties chain together. Verified boot is worthless if root can then `insmod` arbitrary code or `kexec` an unsigned kernel, which is why the distribution kernels couple Secure Boot to lockdown (see [17.10](17.10-trust-relationships.md)). Measured boot is worthless without someone who *checks* the measurements: a local TPM policy (disk unlock bound to PCRs) or a remote verifier ([17.6](17.6-remote-attestation.md)).
+The four properties chain together. Verified boot is worthless if root can then `insmod` arbitrary code or `kexec` an unsigned kernel, which is why the distribution kernels couple Secure Boot to lockdown (see [Security analysis](#security-analysis)). Measured boot is worthless without someone who *checks* the measurements: a local TPM policy (disk unlock bound to PCRs) or a remote verifier ([17.6](17.6-remote-attestation.md)).
 
 ### The boot chain (x86_64 UEFI, distribution default)
 
@@ -126,7 +126,7 @@ sudo head /sys/kernel/security/ima/ascii_runtime_measurements
 fwupdmgr security --no-unreported-check             # Host Security ID (HSI) report, via fwupd D-Bus
 ```
 
-On the lab host (Ubuntu 22.04.5, kernel 6.8.0-149) these returned `SecureBoot enabled`, lockdown `[integrity]` (automatically set by the Ubuntu Secure Boot patch), `CONFIG_MODULE_SIG=y` with `CONFIG_MODULE_SIG_FORCE` not set, `CONFIG_IMA=y` with the `ima-ng` default template, a db that already contains both *Microsoft Corporation UEFI CA 2011* and *Microsoft UEFI CA 2023*, and SBAT revocations `sbat,1,2023012900 / shim,2 / grub,3 / grub.debian,4`. See [17.12](17.12-security-analysis-verification.md#verification-log) for the full log.
+On the lab host (Ubuntu 22.04.5, kernel 6.8.0-149) these returned `SecureBoot enabled`, lockdown `[integrity]` (automatically set by the Ubuntu Secure Boot patch), `CONFIG_MODULE_SIG=y` with `CONFIG_MODULE_SIG_FORCE` not set, `CONFIG_IMA=y` with the `ima-ng` default template, a db that already contains both *Microsoft Corporation UEFI CA 2011* and *Microsoft UEFI CA 2023*, and SBAT revocations `sbat,1,2023012900 / shim,2 / grub,3 / grub.debian,4`. See the [verification log](#verification-log).
 
 ### What this chapter does not cover
 
@@ -138,7 +138,6 @@ On the lab host (Ubuntu 22.04.5, kernel 6.8.0-149) these returned `SecureBoot en
 
 ## Security analysis
 
-> The Contents table points to 17.10 (trust relationships), 17.11 (distribution notes) and 17.12 (security analysis and verification). Those files do not exist yet. Until they do, the chapter-wide material lives in this section and the three that follow.
 
 ### What the chapter's mechanisms protect
 
@@ -227,9 +226,9 @@ Claims checked this pass:
 | PKfail is CVE-2024-8105 (AMI test platform keys in production firmware) | CERT/CC VU#455367, NVD, Binarly BRLY-2024-005 | confirmed |
 | Bootkitty: first UEFI bootkit aimed at Linux, ESET, 2024-11-27, proof of concept | ESET WeLiveSecurity | confirmed; LogoFAIL link left `[VERIFY]` |
 | Reference URLs in [References](#references) | HTTP fetch on 2026-12-14 | all returned HTTP 200 |
-| Files 17.10, 17.11, 17.12 linked from Contents | directory listing | **missing**; content temporarily on this page |
+| Former section files 17.10–17.12 | directory listing | merged into this README (Security analysis, Distribution notes, Verification log) |
 
-Open `[VERIFY]` items (found with `grep -noE '\[VERIFY[^]]*\]|\[UNVERIFIED[^]]*\]' docs/17-secure-boot/*.md`): **124 in section files** plus those in the Distribution notes table above. No `[UNVERIFIED]` markers.
+Open `[VERIFY]` items (found with `grep -noE '\[VERIFY[^]]*\]|\[UNVERIFIED[^]]*\]' docs/17-secure-boot/*.md`): **124 in section files** plus 16 in the Distribution notes table above, **140 in total**. No `[UNVERIFIED]` markers.
 
 | File | Open | Topics |
 |---|---|---|

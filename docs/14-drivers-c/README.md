@@ -127,7 +127,7 @@ All ten build with `W=1` and zero diagnostics against the 6.8.0-149-generic head
 | `kmem_cache_create_usercopy()` still available | `include/linux/slab.h` v6.12/v6.18 ("legacy wrapper", new `struct kmem_cache_args` API) | Confirmed |
 | API introduction versions (`copy_struct_from_user` 5.4, `compat_ptr_ioctl` 5.5, `sysfs_emit` 5.10, `kfree_sensitive` 5.9, overflow helpers 4.18, `size_add` 5.18, `refcount_t` 4.11, `vm_flags_set` 6.3, `RANDOM_KMALLOC_CACHES` 6.6, `__assign_str` 1-arg 6.10, `security_file_ioctl_compat` 6.8, Landlock `IOCTL_DEV` 6.10, `sysfs_file_change_owner` 5.7, hardened usercopy 4.8 / whitelists 4.16 / fallback removed 5.16) | Header files fetched at the bracketing tags | Confirmed |
 | `_FORTIFY_SOURCE=3` builds need `-U_FORTIFY_SOURCE` with Ubuntu GCC | Build failure, then success with gcc-12 / glibc 2.35 | Confirmed |
-| CVE-2009-1185, 2012-0056, 2013-2596, 2014-1739, 2016-0728, 2016-4482, 2016-6480, 2019-14814, 2019-18683, 2020-14386, 2021-28660, 2022-1419, 2022-41218, 2023-2002 | NVD API 2.0, 2026-12-14 | All exist; descriptions match the use in the text |
+| CVE-2009-1185, 2012-0056, 2013-2596, 2014-1739, 2016-0728, 2016-2384, 2016-3951, 2016-4482, 2016-6480, 2019-14814, 2019-18683, 2019-19523, 2020-14386, 2021-28660, 2022-1419, 2022-41218, 2023-2002, 2023-35823, 2023-35824, 2023-35828 | NVD API 2.0, 2026-12-10/14 | All exist; descriptions match the use in the text |
 | Taint letters (bits 0–19) | Documentation/admin-guide/tainted-kernels.rst at v6.18 | Used in `driver-audit.sh` |
 | Module signing procedure | `sign-file` run on the lab host with a throwaway key | Confirmed (`sig_hashalgo: sha512`, PKCS#7) |
 
