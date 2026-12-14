@@ -1,0 +1,57 @@
+## <summary>LKS lab 04 demo daemon.</summary>
+
+########################################
+## <summary>
+##	Execute lab04d in the lab04d domain.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed to transition.
+##	</summary>
+## </param>
+#
+interface(`lab04d_domtrans',`
+	gen_require(`
+		type lab04d_t, lab04d_exec_t;
+	')
+
+	corecmd_search_bin($1)
+	domtrans_pattern($1, lab04d_exec_t, lab04d_t)
+')
+
+########################################
+## <summary>
+##	Read lab04d log files.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`lab04d_read_log',`
+	gen_require(`
+		type lab04d_log_t;
+	')
+
+	logging_search_logs($1)
+	read_files_pattern($1, lab04d_log_t, lab04d_log_t)
+')
+
+########################################
+## <summary>
+##	Connect to lab04d over TCP.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`lab04d_tcp_connect',`
+	gen_require(`
+		type lab04d_port_t;
+	')
+
+	allow $1 lab04d_port_t:tcp_socket name_connect;
+')

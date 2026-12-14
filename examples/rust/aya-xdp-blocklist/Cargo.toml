@@ -1,0 +1,9 @@
+# Workspace for the Aya example.
+#  - aya-xdp-blocklist        user space (stable Rust; built and tested on the lab host)
+#  - aya-xdp-blocklist-common  #[repr(C)] types shared by both sides (no_std)
+#  - aya-xdp-blocklist-ebpf    the XDP program in Rust (needs nightly + bpf-linker;
+#                              excluded from the default build, see README.md)
+[workspace]
+resolver = "2"
+members = ["aya-xdp-blocklist", "aya-xdp-blocklist-common"]
+exclude = ["aya-xdp-blocklist-ebpf"]

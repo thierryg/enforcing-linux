@@ -1,0 +1,15 @@
+# LKS lab 04 - installed as /etc/systemd/system/lab04d.service
+# systemd hardening (lab 16) is deliberately absent so that every denial
+# you see comes from SELinux.
+[Unit]
+Description=LKS lab 04 demo daemon (custom SELinux policy)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/lab04d
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

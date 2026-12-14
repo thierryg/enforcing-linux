@@ -1,0 +1,25 @@
+# The XDP program in Rust. NOT built on the lab host (rustc 1.75 stable, no
+# rustup, no nightly, no bpf-linker). Build elsewhere with:
+#   rustup toolchain install nightly --component rust-src
+#   cargo install bpf-linker
+#   cargo +nightly build -Z build-std=core --target bpfel-unknown-none --release
+[package]
+name = "aya-xdp-blocklist-ebpf"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only OR BSD-2-Clause"
+publish = false
+
+[dependencies]
+aya-ebpf = "0.1"
+aya-xdp-blocklist-common = { path = "../aya-xdp-blocklist-common" }
+
+[[bin]]
+name = "aya-xdp-blocklist"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"
+debug = 2          # BTF for maps/CO-RE
+lto = true
+codegen-units = 1

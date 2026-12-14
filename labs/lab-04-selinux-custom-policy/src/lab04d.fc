@@ -1,0 +1,5 @@
+/usr/local/sbin/lab04d			--	gen_context(system_u:object_r:lab04d_exec_t,s0)
+/etc/lab04d(/.*)?				gen_context(system_u:object_r:lab04d_conf_t,s0)
+/var/lib/lab04d(/.*)?				gen_context(system_u:object_r:lab04d_var_lib_t,s0)
+/var/log/lab04d(/.*)?				gen_context(system_u:object_r:lab04d_log_t,s0)
+/etc/systemd/system/lab04d\.service	--	gen_context(system_u:object_r:lab04d_unit_file_t,s0)

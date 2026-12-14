@@ -1,0 +1,66 @@
+policy_module(lab04d, 1.0.0)
+
+########################################
+#
+# Declarations
+#
+
+# The domain and its entry point: init_daemon_domain() makes systemd
+# (init_t) transition to lab04d_t when it executes a lab04d_exec_t file.
+type lab04d_t;
+type lab04d_exec_t;
+init_daemon_domain(lab04d_t, lab04d_exec_t)
+
+type lab04d_conf_t;
+files_config_file(lab04d_conf_t)
+
+type lab04d_var_lib_t;
+files_type(lab04d_var_lib_t)
+
+type lab04d_log_t;
+logging_log_file(lab04d_log_t)
+
+type lab04d_unit_file_t;
+systemd_unit_file(lab04d_unit_file_t)
+
+# A port type; the number is bound to it with
+#   semanage port -a -t lab04d_port_t -p tcp 9404
+type lab04d_port_t;
+corenet_port(lab04d_port_t)
+
+########################################
+#
+# lab04d local policy
+#
+
+# Signals from itself (SIGTERM handler); no capabilities at all.
+allow lab04d_t self:process { signal sigchld };
+allow lab04d_t self:fifo_file rw_fifo_file_perms;
+allow lab04d_t self:unix_stream_socket create_stream_socket_perms;
+
+# TCP server on 127.0.0.1:9404 only.
+allow lab04d_t self:tcp_socket create_stream_socket_perms;
+corenet_tcp_bind_generic_node(lab04d_t)
+allow lab04d_t lab04d_port_t:tcp_socket name_bind;
+
+# Read-only configuration.
+files_search_etc(lab04d_t)
+list_dirs_pattern(lab04d_t, lab04d_conf_t, lab04d_conf_t)
+read_files_pattern(lab04d_t, lab04d_conf_t, lab04d_conf_t)
+
+# State: create and rewrite the heartbeat file in its own directory.
+files_search_var_lib(lab04d_t)
+manage_files_pattern(lab04d_t, lab04d_var_lib_t, lab04d_var_lib_t)
+
+# Log file. The two lines below start commented out on purpose: run.sh
+# "denials" shows the resulting AVC, "fix" uncomments them (version 1.0.1).
+#LAB04-STEP2 logging_search_logs(lab04d_t)
+#LAB04-STEP2 append_files_pattern(lab04d_t, lab04d_log_t, lab04d_log_t)
+#LAB04-STEP2 create_files_pattern(lab04d_t, lab04d_log_t, lab04d_log_t)
+
+# Ordinary libc needs.
+miscfiles_read_localization(lab04d_t)
+logging_send_syslog_msg(lab04d_t)
+
+# /etc/shadow is NOT granted, and no dontaudit is added: the probe must
+# stay visible in the audit log.
