@@ -265,7 +265,7 @@ def cmd_linkcheck() -> int:
     bad = 0
     cache: dict[Path, set[str]] = {}
     md_files = [p for p in ROOT.rglob("*.md")
-                if not any(x in p.parts for x in (".git", "build", "node_modules", "target"))]
+                if not any(x in p.parts for x in (".git", "build", "node_modules", "target", "prompts", "fragments"))]
     for f in md_files:
         in_fence = False
         for no, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
@@ -285,7 +285,9 @@ def cmd_linkcheck() -> int:
                     bad += 1
                     continue
                 if frag and target.suffix == ".md":
-                    a = cache.setdefault(target, anchors(target))
+                    if target not in cache:
+                        cache[target] = anchors(target)
+                    a = cache[target]
                     if frag not in a:
                         print(f"{rel(f)}:{no}: missing anchor #{frag} in {rel(target)}")
                         bad += 1

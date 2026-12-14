@@ -55,7 +55,7 @@ make checkpatch                        # scripts/checkpatch.pl --strict --no-tre
 
 **Recorded result (2026-12-10):** builds with no warnings at `W=1` against
 `6.8.0-149-generic`, and checkpatch reports `0 errors, 0 warnings, 0 checks`. See
-`status/validation-I.md`. The module was **never loaded** on the lab host. Against the 6.12.121 tree (`defconfig`-based build in the scratchpad), the source compiles with no warnings at `W=1` and modpost resolves every symbol. The final `.ko` link was not performed because that tree had not run `modules_prepare` (`scripts/module.lds` missing).
+`status/validation-I.md`. The module was **never loaded** on the lab host. Against the 6.12.121 tree (`defconfig`-based build in the scratchpad), the source compiles with no warnings at `W=1` and modpost resolves every symbol. The final `.ko` link was later completed by the workstream lead, after `modules_prepare` + `modules` in that tree: the `.ko` links with no warnings and vermagic `6.12.121-g3e7db16b023d` (see `status/validation-I.md` §3). Never loaded.
 
 ## Run `[LAB ONLY]`
 

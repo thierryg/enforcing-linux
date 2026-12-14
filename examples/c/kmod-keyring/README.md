@@ -52,7 +52,7 @@ make checkpatch
 
 **Recorded result (2026-12-10):** builds with no warnings at `W=1` against `6.8.0-149-generic`, and
 modpost resolves `keyring_alloc`, `verify_pkcs7_signature`,
-`kernel_read_file_from_path_initns` and `key_type_asymmetric`. checkpatch reports `0/0/0`. The module was **never loaded**. Against the 6.12.121 tree (`defconfig`-based build in the scratchpad), the source compiles with no warnings at `W=1` and modpost resolves every symbol (checked with a negative control). The final `.ko` link was not performed because that tree had not run `modules_prepare` (`scripts/module.lds` missing).
+`kernel_read_file_from_path_initns` and `key_type_asymmetric`. checkpatch reports `0/0/0`. The module was **never loaded**. Against the 6.12.121 tree (`defconfig`-based build in the scratchpad), the source compiles with no warnings at `W=1` and modpost resolves every symbol (checked with a negative control). The final `.ko` link was later completed by the workstream lead, after `modules_prepare` + `modules` in that tree: the `.ko` links with no warnings and vermagic `6.12.121-g3e7db16b023d` (see `status/validation-I.md` §3). Never loaded.
 
 ## Run `[LAB ONLY]`
 
