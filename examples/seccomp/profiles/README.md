@@ -26,7 +26,7 @@ container-baseline.json      ok
     rule 0: 'futex_waitv' unknown on all listed arches (skipped, as runc does)
     rule 0: 'set_mempolicy_home_node' unknown on all listed arches (skipped, as runc does)
 custom-daemon.json           ok
-    compiled to 271 cBPF instructions for 2 arch(es)
+    compiled to 281 cBPF instructions for 2 arch(es)
 ...
 ```
 
