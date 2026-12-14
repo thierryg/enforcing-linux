@@ -214,3 +214,14 @@ The Linux 7.3.8 tree (from the local image `lab/kernel:7.3`, read with `docker r
 to check every framework claim in chapter 04 (hook counts, flags, `lsm_order_parse`, blobs, LSM IDs, audit
 numbers). The full claim-by-claim record is in
 [docs/04-lsm/04.14-verification-log.md](../docs/04-lsm/04.14-verification-log.md).
+
+## Lead follow-up (2026-12-14): lsm-02-exec-guard verifier fix
+
+Workstream D's QEMU harness (examples/ebpf/verify, guest kernel = host 6.8.0-149) rejected
+`lsm-02-exec-guard`: `At program exit the register R0 has smin=-128 smax=127 should have been in [-4095, 0]`.
+Cause: `enforce` was a `const volatile bool`. Clang lowered `enforce ? -EPERM : 0` to
+`neg; <<= 56; s>>= 56` on the loaded byte, and the verifier only knows that byte is 0..255.
+An explicit `if` did not help, because clang folded it back to the same sequence.
+Fix: `enforce` is now `__u32`, which forces a conditional jump.
+Re-run: `./run-vm.sh -f '^lsm-'` → PASS for guard_bprm (144 insns), guard_mmap (118) and
+guard_mprotect (126); lsm-01 guard_connect still PASS (295).

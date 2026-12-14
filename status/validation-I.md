@@ -256,3 +256,10 @@ Deleted, with no copy kept:
 - the downloaded crate sources and the temporary GnuPG home.
 
 The patch series in `examples/c/lsm-demo-intree/patches/` reproduces the tree from any verified 6.12.121 tarball (`scripts/fetch-verify-build.sh`). Small build logs (`kbuild-*.log`) remain in the scratchpad; they are not needed. No Docker containers were created by this workstream.
+
+## Lead follow-up (2026-12-14): BPF policy engine verified
+
+`build/lsm_policy.bpf.o` went through workstream D's QEMU harness (guest kernel = host
+6.8.0-149, real in-kernel verifier): PASS for lsmpol_exec (217 verified insns), lsmpol_open (211),
+lsmpol_connect (714) and lsmpol_kill (198). Load only: these runs did not attach the programs or
+test enforcement.

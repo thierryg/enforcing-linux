@@ -36,7 +36,8 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
-const volatile bool enforce = true;
+/* __u32, not bool: see the comment in verdict(). */
+const volatile __u32 enforce = 1;
 const volatile bool restrict_to_cgroup = false;
 
 /* key: superblock magic (s_magic), value: unused */
@@ -99,7 +100,16 @@ static __always_inline int verdict(struct file *file, __u32 hook,
 						  sizeof(e->filename), filename);
 		bpf_ringbuf_submit(e, 0);
 	}
-	return enforce ? -EPERM : 0;
+	/*
+	 * enforce is a __u32, not a bool. With a bool, clang knows the value is 0/1
+	 * and lowers this to "neg; <<56; s>>56" on the loaded byte. The verifier
+	 * only knows the byte is 0..255, derives R0 in [-128, 127] and rejects the
+	 * program (LSM programs must return a value in [-4095, 0]). A __u32 forces
+	 * a real conditional jump, so R0 is either the constant -EPERM or 0.
+	 */
+	if (enforce)
+		return -EPERM;
+	return 0;
 }
 
 SEC("lsm/bprm_check_security")
