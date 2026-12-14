@@ -19,7 +19,7 @@ boot_msg()    { dmesg 2>/dev/null | grep -q 'TOMOYO: 2.6.0'; }
 domain_cfg()  { sed -n "\|^$DOMAIN\$|,/^<kernel>/p" "$TSEC/domain_policy" | grep -q '^use_profile 3$'; }
 acl_learned() { sed -n "\|^$DOMAIN\$|,/^<kernel>/p" "$TSEC/domain_policy" | grep -q '^file read /etc/hostname$'; }
 allows()      { "$BIN" /etc/hostname >/dev/null 2>&1; }
-blocks()      { ! "$BIN" /etc/debian_version >/dev/null 2>&1; }
+blocks()      { [[ -x "$BIN" ]] && ! "$BIN" /etc/debian_version >/dev/null 2>&1; }
 saved()       { grep -qxF "$DOMAIN" /etc/tomoyo/domain_policy.conf; }
 
 lks_check "CONFIG_SECURITY_TOMOYO=y in the running kernel's config"  builtin

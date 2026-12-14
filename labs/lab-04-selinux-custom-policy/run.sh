@@ -20,7 +20,7 @@ WORK=/root/lks-lab04           # audit2allow review files land here
 PORT=9404
 STEP="${1:-}"
 
-usage() { sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 2; }
 [[ -n "$STEP" ]] || usage
 
 show() { printf '\n$ %s\n' "$*"; "$@" 2>&1 || true; }

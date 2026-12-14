@@ -14,12 +14,12 @@ cfg_enforcing() { grep -q '^SELINUX=enforcing' /etc/selinux/config; }
 port_labeled()  { semanage port -l -C 2>/dev/null | grep -E '^http_port_t' | grep -qw "$PORT"; }
 fc_rule()       { semanage fcontext -l -C 2>/dev/null | grep -qF "${WEBROOT}(/.*)?"; }
 on_disk_label() { [[ "$(stat -c %C "$WEBROOT/index.html" 2>/dev/null)" == *:httpd_sys_content_t:* ]]; }
-label_matches() { [[ -z "$(restorecon -Rnv "$WEBROOT" 2>/dev/null)" ]]; }   # -n: report only
+label_matches() { [[ -d "$WEBROOT" ]] && [[ -z "$(restorecon -Rnv "$WEBROOT" 2>/dev/null)" ]]; }   # -n: report only
 bool_on()       { getsebool httpd_can_network_connect 2>/dev/null | grep -q -- '--> on'; }
 # shellcheck disable=SC2009  # we need the SELinux context column (-Z)
 httpd_domain()  { ps -eZ | grep -q 'httpd_t.*httpd'; }
 page_ok()       { [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")" == 200 ]]; }
-no_new_avc()    { ! ausearch -m AVC -ts recent -c httpd >/dev/null 2>&1; }
+no_new_avc()    { command -v ausearch >/dev/null && ! ausearch -m AVC -ts recent -c httpd >/dev/null 2>&1; }
 
 lks_check "SELinux is enforcing now (getenforce)"                    enforcing
 lks_check "SELinux is enforcing at boot (/etc/selinux/config)"       cfg_enforcing

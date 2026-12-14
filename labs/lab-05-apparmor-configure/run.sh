@@ -21,7 +21,7 @@ GRUB_DROPIN=/etc/default/grub.d/99-lks-lab05.cfg
 LAB_USER="${SUDO_USER:-lab}"
 STEP="${1:-}"; ARG="${2:-}"
 
-usage() { sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 2; }
 [[ -n "$STEP" ]] || usage
 
 show() { printf '\n$ %s\n' "$*"; "$@" 2>&1 || true; }

@@ -21,7 +21,7 @@ PROFILE=/etc/apparmor.d/usr.local.bin.lab06-fetch
 WORK=/root/lks-lab06
 STEP="${1:-}"
 
-usage() { sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 2; }
 [[ -n "$STEP" ]] || usage
 
 kernel_log() {   # AppArmor records for our profile from the last minute

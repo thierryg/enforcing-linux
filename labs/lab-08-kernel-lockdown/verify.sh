@@ -7,6 +7,7 @@ set -euo pipefail
 lks_parse_common_args "$@"; set -- "${LKS_ARGS[@]+"${LKS_ARGS[@]}"}"
 
 LOCKDOWN=/sys/kernel/security/lockdown
+[[ "$(id -u)" -eq 0 ]] || lks_warn "not root: the /dev/mem and lower-lockdown probes are then refused by DAC, not by lockdown"
 
 lsm_active()   { tr ',' '\n' < /sys/kernel/security/lsm | grep -qx lockdown; }
 iface()        { [[ -r "$LOCKDOWN" ]]; }

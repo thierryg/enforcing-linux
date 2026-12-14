@@ -26,7 +26,7 @@ DOMAIN="<kernel> $BIN"
 TSEC=/sys/kernel/security/tomoyo
 STEP="${1:-}"
 
-usage() { sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 2; }
 [[ -n "$STEP" ]] || usage
 
 show() { printf '\n$ %s\n' "$*"; "$@" 2>&1 || true; }

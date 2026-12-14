@@ -26,7 +26,7 @@
 |---|---|
 | Debian 13 | `apt install gcc make libc6-dev libncurses-dev curl ca-certificates`, then build tomoyo-tools 2.6.1-20250707 from https://sourceforge.net/projects/tomoyo/files/tomoyo-tools/2.6/ (`run.sh install`) |
 | Debian 12 (for comparison) | `apt install tomoyo-tools` (2.6.1-20210910-1+b1). It installs `/sbin/tomoyo-init`, `/usr/lib/tomoyo/init_policy` and `/usr/sbin/tomoyo-*` |
-| Ubuntu 24.04 | Kernel has `CONFIG_SECURITY_TOMOYO=y` `[VERIFY: Ubuntu 24.04 kernel config and CONFIG_LSM order]`; build the tools from source as above |
+| Ubuntu 24.04 | Ubuntu kernels build TOMOYO in but leave it out of `CONFIG_LSM`. On the lab host's Ubuntu 6.8 kernel: `CONFIG_SECURITY_TOMOYO=y`, `CONFIG_LSM="landlock,lockdown,yama,integrity,apparmor"`, active list `lockdown,capability,landlock,yama,apparmor`. So add `lsm=landlock,lockdown,yama,integrity,apparmor,tomoyo` to the command line, then build the tools as above `[VERIFY: same CONFIG_LSM on the 24.04 GA kernel]` |
 | Fedora / Rocky | TOMOYO is not enabled in the RHEL-family kernels; not covered |
 
 Why from source. `tomoyo-tools` was in Debian through bookworm. tracker.debian.org shows "tomoyo-tools REMOVED from testing" on 2024-12-30, so trixie has no binary package. The upstream tarball is small, needs only ncurses, and installs into the same paths the old package used:
@@ -291,8 +291,9 @@ See also: [docs/07 TOMOYO](../../docs/07-tomoyo/README.md), [docs/04 LSM](../../
 - Debian 13 config values come from salsa `kernel-team/linux` `debian/6.12/trixie:debian/config/config`. The live LSM list and `CONFIG_LSM` were measured by the lead on a Debian 13 VM (2026-12-14).
 - Package status: tracker.debian.org/pkg/tomoyo-tools ("REMOVED from testing", 2024-12-30); packages.debian.org lists it for bookworm only. The bookworm `.deb` (2.6.1-20210910-1) was unpacked for the path list.
 - Upstream tarball `tomoyo-tools-2.6.1-20250707.tar.gz` was downloaded twice from SourceForge, with identical sha256 `f5d1f422df0f68937245fb97c18336bcd813221955cbcdb3b1a3f65b3cae1a06`. Its Makefiles, `init_policy.c` (profiles, defaults `grant_log=no reject_log=yes`, manager dir `/usr/sbin`) and man pages were read. It was **not built**: container runs were not permitted in this session.
+- Lab host (Ubuntu 22.04, kernel 6.8.0-149-generic), read-only `run.sh inspect`: TOMOYO is built in with the same loader and trigger, but absent from `CONFIG_LSM` and from `/sys/kernel/security/lsm`, and `/sys/kernel/security/tomoyo` does not exist.
 - Dry runs of `run.sh` and `cleanup.sh` ran on the host. A real run was refused by the VM guard.
-- Open items: `[VERIFY: kernel release in which TOMOYO dropped LSM_FLAG_EXCLUSIVE; believed 5.1]`; `[VERIFY: Ubuntu 24.04 kernel config and CONFIG_LSM order]`; `[VERIFY: build of tomoyo-tools 2.6.1-20250707 on trixie gcc 14]`; `[VERIFY: exact learned ACL lines for cat on Debian 13]`.
+- Open items: `[VERIFY: kernel release in which TOMOYO dropped LSM_FLAG_EXCLUSIVE; believed 5.1]`; `[VERIFY: same CONFIG_LSM on the 24.04 GA kernel]`; `[VERIFY: build of tomoyo-tools 2.6.1-20250707 on trixie gcc 14]`; `[VERIFY: exact learned ACL lines for cat on Debian 13]`.
 
 ## References
 

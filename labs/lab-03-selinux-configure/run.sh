@@ -22,7 +22,7 @@ BACKEND_PORT=8094  # backend for the boolean demo
 VHOST=/etc/httpd/conf.d/lks-lab03.conf
 STEP="${1:-}"
 
-usage() { sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 2; }
 [[ -n "$STEP" ]] || usage
 
 show() { printf '\n$ %s\n' "$*"; "$@" 2>&1 || true; }   # read-only display helper

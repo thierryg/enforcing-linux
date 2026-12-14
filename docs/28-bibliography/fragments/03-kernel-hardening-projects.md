@@ -21,7 +21,7 @@
 
 ### Distribution and community patch sets
 
-- **[LINUX-HARDENED]** D. Micay, L. Rudolph (anthraxx) et al. *linux-hardened*. GitHub, 2026. https://github.com/anthraxx/linux-hardened — minimal hardening patch set over stable kernels (03.14). (status: current)
+- **[LINUX-HARDENED]** D. Micay, L. Polyak (anthraxx) et al. *linux-hardened*. GitHub, 2026. https://github.com/anthraxx/linux-hardened — minimal hardening patch set over stable kernels (03.14). (status: current)
 - **[LINUX-HARDENED-ARCHIVE]** GrapheneOS. *linux-hardened* (archived). GitHub. https://github.com/GrapheneOS-Archive/linux-hardened — earlier home of the patch set (03.14). (status: historical)
 - **[ARCH-LINUX-HARDENED]** Arch Linux. *linux-hardened package*. 2026. https://archlinux.org/packages/extra/x86_64/linux-hardened/ — packaged build (7.3.5 used in 03.9). (status: current)
 - **[GENTOO-HARDENED]** Gentoo. *Project:Hardened*. Accessed 2026-12-10. https://wiki.gentoo.org/wiki/Project:Hardened — Hardened Gentoo (03.15). (status: current)

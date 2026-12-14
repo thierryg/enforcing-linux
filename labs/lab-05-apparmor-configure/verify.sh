@@ -14,7 +14,7 @@ no_disable()   { ! grep -qE '(^| )apparmor=0( |$)' /proc/cmdline; }
 loaded()       { aa-status --enabled 2>/dev/null; }
 some_enforce() { [[ "$(aa-status --enforced 2>/dev/null || echo 0)" -gt 0 ]]; }
 demo_enforce() { grep -q '^lab05-cat (enforce)' /sys/kernel/security/apparmor/profiles; }
-demo_blocks()  { ! /usr/local/bin/lab05-cat /etc/debian_version >/dev/null 2>&1; }
+demo_blocks()  { [[ -x /usr/local/bin/lab05-cat ]] && ! /usr/local/bin/lab05-cat /etc/debian_version >/dev/null 2>&1; }
 demo_allows()  { /usr/local/bin/lab05-cat /etc/hostname >/dev/null 2>&1; }
 userns_restr() { [[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" == 1 ]]; }
 
