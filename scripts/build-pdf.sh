@@ -96,7 +96,7 @@ glyph_fixup() {
     i=$((i + 1))
     local tmp
     tmp="$(dirname "$f")/.pdfbuild-$i-$(basename "$f")"
-    sed -e 's/✔/yes/g; s/✘/no/g; s/␟/<US>/g; s/✅/[done]/g; s/🟡/[partial]/g; s/⬜/[todo]/g; s/⛔/[n\/a]/g' "$f" >"$tmp"
+    sed -e 's/✔/yes/g; s/✓/yes/g; s/✘/no/g; s/␟/<US>/g; s/✅/[done]/g; s/🟡/[partial]/g; s/⬜/[todo]/g; s/⛔/[n\/a]/g' "$f" >"$tmp"
     out+=("$tmp")
   done
   SOURCES=("${out[@]}")
