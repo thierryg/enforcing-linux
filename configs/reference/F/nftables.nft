@@ -1,0 +1,82 @@
+#!/usr/sbin/nft -f
+# Reference architecture F (container host) — host policy table.
+# Coexists with Docker (iptables-nft tables or "ip/ip6 docker-bridges") and netavark ("netavark").
+# NEVER use "flush ruleset" on a container host: it deletes the engines' NAT/forward rules.
+# Check: nft -c -f nftables.nft      Load (LAB ONLY first): nft -f nftables.nft  [ROOT REQUIRED]
+# Replace documentation prefixes (192.0.2.0/24, 2001:db8::/32) with real ranges.
+
+table inet lks_host
+delete table inet lks_host
+
+table inet lks_host {
+	set mgmt_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 192.0.2.0/24 }
+	}
+	set mgmt_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { 2001:db8:100::/56 }
+	}
+	# Container-side (post-DNAT) ports of published services
+	set published_tcp {
+		type inet_service
+		elements = { 80, 443, 8080 }
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iif "lo" accept
+		meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, echo-request } accept
+		meta l4proto icmp icmp type { echo-request, destination-unreachable, time-exceeded } limit rate 10/second accept
+		tcp dport 22 ip saddr @mgmt_v4 accept
+		tcp dport 22 ip6 saddr @mgmt_v6 accept
+		# Container DNS/DHCP to the host-side bridge resolver (aardvark-dns / dockerd embedded DNS)
+		iifname "docker0" udp dport 53 accept
+		iifname "br-*" udp dport 53 accept
+		iifname "podman*" udp dport 53 accept
+		log prefix "lks-in-drop " level info limit rate 5/minute
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		# Published ports: traffic was DNAT-ed in prerouting and never hits "input"
+		ct status dnat tcp dport @published_tcp accept
+		# New connections initiated by containers (wildcards in anonymous sets need nft >= 1.1, so one rule each)
+		iifname "docker0" jump container_egress
+		iifname "br-*" jump container_egress
+		iifname "podman*" jump container_egress
+		log prefix "lks-fwd-drop " level info limit rate 5/minute
+	}
+
+	chain container_egress {
+		# Bridge-to-bridge traffic reaches this hook only when br_netfilter is loaded.
+		# Inter-network isolation is enforced by the engine's own chains (which must also accept).
+		oifname "docker0" accept
+		oifname "br-*" accept
+		oifname "podman*" accept
+		# Egress allowlist towards the outside world
+		udp dport 53 accept
+		tcp dport { 53, 443 } accept
+		udp dport 123 accept
+		log prefix "lks-egress-drop " level info limit rate 5/minute
+		drop
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+		ct state established,related accept
+		oif "lo" accept
+		meta l4proto { icmp, ipv6-icmp } accept
+		udp dport { 53, 123 } accept
+		tcp dport { 53, 80, 443 } accept
+		# syslog over TLS (RFC 5425)
+		tcp dport 6514 accept
+		log prefix "lks-out-drop " level info limit rate 5/minute
+	}
+}

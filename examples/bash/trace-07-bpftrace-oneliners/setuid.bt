@@ -1,0 +1,15 @@
+#!/usr/bin/env bpftrace
+/*
+ * setuid.bt — privilege transitions: every commit_creds() that changes euid.
+ * Requires kernel BTF (struct cred). Observation only.
+ */
+kprobe:commit_creds
+{
+	$new = (struct cred *)arg0;
+	$old = curtask->cred->euid.val;
+	if ($new->euid.val != $old) {
+		printf("%s%-16s pid=%d euid %d -> %d\n",
+		       $new->euid.val == 0 ? "ALERT " : "      ",
+		       comm, pid, $old, $new->euid.val);
+	}
+}

@@ -1,0 +1,8 @@
+# 50-fsverity.policy  (fs-verity backed measurement and appraisal, kernel 5.19+)
+# Instead of hashing the whole file at open, IMA asks fs-verity for its Merkle-tree
+# root digest (O(1) at open time; data is verified page by page on read).
+# Requires a filesystem with fs-verity enabled (ext4/f2fs/btrfs) and files enabled
+# with "fsverity enable". Templates ima-ngv2/ima-sigv3 record the digest type.
+measure func=BPRM_CHECK digest_type=verity template=ima-ngv2
+# Appraise with a sigv3 signature (signature over the fs-verity digest), by evmctl sign --veritysig:
+appraise func=BPRM_CHECK digest_type=verity appraise_type=sigv3

@@ -1,0 +1,233 @@
+#!/usr/sbin/nft -f
+# =============================================================================
+# 05-dmz — three-legged perimeter firewall with a DMZ, dual-stack
+#   wan0 (Internet) — dmz0 (public services) — lan0 (internal)
+# -----------------------------------------------------------------------------
+# Threat model: the DMZ hosts WILL be attacked and may be compromised.
+# The firewall must (1) expose only the published services, (2) absorb
+# SYN floods / connection floods towards them, (3) prevent a compromised DMZ
+# host from reaching the LAN or opening arbitrary outbound connections
+# (pivoting, C2, exfiltration), (4) keep the firewall's own management plane
+# reachable only from the LAN admin subnet.
+#
+# Publication model:
+#   IPv4: public address on wan0, DNAT to RFC 1918 DMZ addresses.
+#   IPv6: DMZ uses a routed global /64; no NAT; SYNPROXY in the FORWARD
+#         chain protects the web server directly (synproxy cannot be combined
+#         with DNAT: untracked packets are never NATed).
+#
+# Requires: nftables >= 0.9.3, kernel >= 5.3. Validated: nftables 1.0.2 / 6.8.
+# =============================================================================
+
+flush ruleset
+
+define WAN_IF  = "wan0"
+define DMZ_IF  = "dmz0"
+define LAN_IF  = "lan0"
+
+define PUBLIC4   = 192.0.2.1                 # firewall WAN address (RFC 5737)
+define DMZ_NET4  = 172.30.0.0/24
+define DMZ_NET6  = 2001:db8:30::/64
+define LAN_NET4  = 10.10.0.0/16
+define LAN_NET6  = 2001:db8:10::/56
+define ADMIN_NET4 = 10.10.99.0/24
+define ADMIN_NET6 = 2001:db8:10:99::/64
+
+define WEB4  = 172.30.0.10
+define WEB6  = 2001:db8:30::10
+define MAIL4 = 172.30.0.25
+define MAIL6 = 2001:db8:30::25
+define INTERNAL_MX4 = 10.10.1.25            # LAN mail store fed by the DMZ relay
+define RESOLVER4 = 172.30.0.53              # DMZ caching resolver
+define RESOLVER6 = 2001:db8:30::53
+define MIRRORS4  = { 198.51.100.0/24 }
+define MIRRORS6  = { 2001:db8:cafe::/48 }
+
+table inet filter {
+
+    flowtable ft {
+        hook ingress priority filter
+        devices = { $WAN_IF, $DMZ_IF, $LAN_IF }
+    }
+
+    set bogons4 {
+        type ipv4_addr; flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+                     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
+                     192.168.0.0/16, 198.18.0.0/15, 203.0.113.0/24,
+                     224.0.0.0/3 }
+        # 192.0.2.0/24 and 198.51.100.0/24 are omitted ONLY because this
+        # example uses them as stand-ins for real public space.
+    }
+    set bogons6 {
+        type ipv6_addr; flags interval
+        elements = { ::/128, ::1/128, ::ffff:0:0/96, 100::/64,
+                     fc00::/7, fec0::/10, ff00::/8 }
+    }
+
+    set web_rate4 { type ipv4_addr; flags dynamic, timeout; timeout 30s; size 131072; }
+    set web_rate6 { type ipv6_addr; flags dynamic, timeout; timeout 30s; size 131072; }
+    set web_conn4 { type ipv4_addr; flags dynamic; size 131072; }
+    set web_conn6 { type ipv6_addr; flags dynamic; size 131072; }
+    set smtp_rate4 { type ipv4_addr; flags dynamic, timeout; timeout 1m; size 65536; }
+    set smtp_rate6 { type ipv6_addr; flags dynamic, timeout; timeout 1m; size 65536; }
+
+    # ---- RAW prerouting -----------------------------------------------------------
+    chain pre_raw {
+        type filter hook prerouting priority raw; policy accept;
+
+        ip6 saddr :: meta l4proto ipv6-icmp accept
+        iifname $WAN_IF ip  saddr @bogons4 counter drop
+        iifname $WAN_IF ip6 saddr @bogons6 counter drop
+        iifname $WAN_IF ip  saddr { $DMZ_NET4, $LAN_NET4 } counter drop
+        iifname $WAN_IF ip6 saddr { $DMZ_NET6, $LAN_NET6 } counter drop
+        fib saddr . iif oif missing counter drop
+
+        # IPv6 web: pure SYNs bypass conntrack -> SYNPROXY in forward.
+        iifname $WAN_IF ip6 daddr $WEB6 tcp dport { 80, 443 } tcp flags & (fin|syn|rst|ack) == syn notrack
+    }
+
+    # ---- NAT ------------------------------------------------------------------------
+    chain nat_pre {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname $WAN_IF ip daddr $PUBLIC4 tcp dport { 80, 443 } dnat ip to $WEB4
+        iifname $WAN_IF ip daddr $PUBLIC4 udp dport 443 dnat ip to $WEB4
+        iifname $WAN_IF ip daddr $PUBLIC4 tcp dport 25 dnat ip to $MAIL4
+    }
+    chain nat_post {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname $WAN_IF ip saddr { $DMZ_NET4, $LAN_NET4 } snat ip to $PUBLIC4
+    }
+
+    # ---- INPUT (the firewall itself) ----------------------------------------------
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif lo accept
+        ip  daddr 127.0.0.0/8 counter drop
+        ip6 daddr ::1 counter drop
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        meta l4proto icmp      jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        # Management: SSH only from the LAN admin subnet.
+        iifname $LAN_IF ip  saddr $ADMIN_NET4 tcp dport 22 accept
+        iifname $LAN_IF ip6 saddr $ADMIN_NET6 tcp dport 22 accept
+
+        limit rate 10/minute burst 20 packets log prefix "nft:dmz-fw:in:drop " level info
+        counter
+    }
+
+    chain icmp_in {
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+    chain icmpv6_in {
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        iifname $WAN_IF  icmpv6 type nd-router-advert  ip6 hoplimit 255 accept
+        iifname != $WAN_IF icmpv6 type nd-router-solicit ip6 hoplimit 255 accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, ind-neighbor-solicit, ind-neighbor-advert, 148, 149 } ip6 hoplimit 255 accept
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report, 151, 152, 153 } ip6 saddr fe80::/10 accept
+        icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+
+    # ---- FORWARD --------------------------------------------------------------------
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        # SYNPROXY for the IPv6 web server (routed, no NAT). Must precede
+        # "ct state invalid drop" (the client's ACK is INVALID with
+        # nf_conntrack_tcp_loose=0 until synproxy validates the cookie).
+        iifname $WAN_IF ip6 daddr $WEB6 tcp dport { 80, 443 } ct state invalid,untracked synproxy mss 1440 wscale 7 timestamp sack-perm
+
+        meta l4proto { tcp, udp } flow add @ft
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmp   type { destination-unreachable, time-exceeded, parameter-problem } accept
+
+        iifname . oifname vmap {
+            $WAN_IF . $DMZ_IF : jump wan_to_dmz,
+            $DMZ_IF . $WAN_IF : jump dmz_to_wan,
+            $DMZ_IF . $LAN_IF : jump dmz_to_lan,
+            $LAN_IF . $DMZ_IF : jump lan_to_dmz,
+            $LAN_IF . $WAN_IF : jump lan_to_wan,
+            $WAN_IF . $LAN_IF : drop
+        }
+        limit rate 10/minute burst 20 packets log prefix "nft:dmz-fw:fwd:drop " level info
+        counter
+    }
+
+    # Internet -> DMZ: published services only, rate limited.
+    chain wan_to_dmz {
+        ip  daddr $WEB4 meta l4proto { tcp, udp } th dport { 80, 443 } ct status dnat jump web_limits
+        ip6 daddr $WEB6 tcp dport { 80, 443 } jump web_limits
+        ip6 daddr $WEB6 udp dport 443 jump web_limits
+        ip  daddr $MAIL4 tcp dport 25 ct status dnat jump smtp_limits
+        ip6 daddr $MAIL6 tcp dport 25 jump smtp_limits
+        icmpv6 type echo-request ip6 daddr { $WEB6, $MAIL6 } limit rate 20/second accept
+    }
+    chain web_limits {
+        meta l4proto tcp add @web_conn4 { ip saddr ct count over 100 } counter reject with tcp reset
+        meta l4proto tcp add @web_conn6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 100 } counter reject with tcp reset
+        update @web_rate4 { ip saddr limit rate over 100/second burst 200 packets } counter drop
+        update @web_rate6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 100/second burst 200 packets } counter drop
+        accept
+    }
+    chain smtp_limits {
+        update @smtp_rate4 { ip saddr limit rate over 10/minute burst 20 packets } counter drop
+        update @smtp_rate6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 10/minute burst 20 packets } counter drop
+        accept
+    }
+
+    # DMZ -> Internet: strict egress allowlist per host.
+    chain dmz_to_wan {
+        ip  saddr $RESOLVER4 meta l4proto { tcp, udp } th dport 53 accept
+        ip6 saddr $RESOLVER6 meta l4proto { tcp, udp } th dport 53 accept
+        ip  saddr $MAIL4 tcp dport 25 accept
+        ip6 saddr $MAIL6 tcp dport 25 accept
+        ip  daddr $MIRRORS4 tcp dport { 80, 443 } accept
+        ip6 daddr $MIRRORS6 tcp dport { 80, 443 } accept
+        udp dport 123 accept                         # NTP (restrict to your pool if possible)
+        limit rate 10/minute burst 20 packets log prefix "nft:dmz-fw:dmz-egress " level warn
+        reject with icmpx type admin-prohibited
+    }
+
+    # DMZ -> LAN: nothing, except the relay delivering inbound mail.
+    chain dmz_to_lan {
+        ip saddr $MAIL4 ip daddr $INTERNAL_MX4 tcp dport 25 accept
+        limit rate 10/minute burst 20 packets log prefix "nft:dmz-fw:dmz-to-lan " level alert
+        drop
+    }
+
+    # LAN -> DMZ: users reach the services; admins manage them.
+    chain lan_to_dmz {
+        tcp dport { 80, 443, 25, 587 } accept
+        meta l4proto { tcp, udp } th dport 53 ip daddr $RESOLVER4 accept
+        ip  saddr $ADMIN_NET4 tcp dport 22 accept
+        ip6 saddr $ADMIN_NET6 tcp dport 22 accept
+        icmp type echo-request accept
+        icmpv6 type echo-request accept
+        reject with icmpx type admin-prohibited
+    }
+
+    chain lan_to_wan {
+        tcp dport 25 reject with tcp reset
+        accept                                       # tighten as in 04-gateway
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+        # SYNPROXY in FORWARD emits packets on behalf of both endpoints
+        # (SYN-ACK sourced from WEB6 to the client, SYN sourced from the
+        # client to WEB6) through LOCAL_OUT: exempt them from the
+        # "source must be local" anti-spoofing check below.
+        ip6 saddr $WEB6 tcp sport { 80, 443 } accept
+        ip6 daddr $WEB6 tcp dport { 80, 443 } accept
+        fib saddr type != local ip saddr != 0.0.0.0 counter drop
+        fib saddr type != local ip6 saddr != :: counter drop
+    }
+}

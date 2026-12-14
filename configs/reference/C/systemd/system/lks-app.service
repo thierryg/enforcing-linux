@@ -1,0 +1,61 @@
+# /etc/systemd/system/lks-app.service -- example application behind nginx
+# LKS reference architecture C. The app listens on 127.0.0.1:8080 (or a Unix
+# socket) and may only reach localhost and its upstream API network.
+[Unit]
+Description=LKS reference application (behind nginx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lks-app
+Group=lks-app
+ExecStart=/opt/lks-app/bin/lks-app --listen 127.0.0.1:8080
+Restart=on-failure
+RestartSec=2s
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RemoveIPC=yes
+UMask=0077
+
+ProtectSystem=strict
+StateDirectory=lks-app
+LogsDirectory=lks-app
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+# Remove for JIT runtimes (JVM, Node.js/V8, .NET, LuaJIT); keep for Go, Rust, C.
+MemoryDenyWriteExecute=yes
+
+# Per-service egress allow-list enforced by cgroup BPF (in addition to nft skuid rules).
+IPAddressDeny=any
+# localhost also covers the systemd-resolved stub resolver at 127.0.0.53.
+IPAddressAllow=localhost
+IPAddressAllow=203.0.113.0/24
+
+MemoryMax=2G
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

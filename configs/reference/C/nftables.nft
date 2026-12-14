@@ -1,0 +1,131 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture C -- Internet-facing production server
+# Linux Kernel Security & System Hardening, docs/23-reference-architectures/23.C-internet-facing-server.md
+#
+# Policy: public TCP 80/443 (+ UDP 443 for HTTP/3), SSH only from the management
+# set, per-source rate limits, default-deny ingress and forward, egress restricted
+# per local user (meta skuid) so a compromised web worker cannot open arbitrary
+# outbound connections. IPv4 and IPv6 in one inet table.
+# Validate (no root, nothing applied to the host):  unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Install: see README.md in this directory.
+
+flush ruleset
+
+# Management / bastion networks allowed to reach SSH.
+define MGMT_V4 = { 192.0.2.0/28 }
+define MGMT_V6 = { 2001:db8:100::/64 }
+# Resolvers, NTP servers, log collector, ACME CA and package mirrors.
+define DNS_V4 = { 192.0.2.53 }
+define DNS_V6 = { 2001:db8::53 }
+define LOGHOST_V4 = { 192.0.2.80 }
+# Numeric UIDs of service accounts (look them up with: id -u www-data).
+# Numeric values keep the ruleset loadable even before the users exist.
+define UID_WEB = 33          # www-data (Debian/Ubuntu); nginx is typically 990-999 on RHEL [site-specific]
+define UID_APP = 950         # lks-app service account [site-specific]
+define UID_APT = 42          # _apt download sandbox user on Debian/Ubuntu [site-specific]
+
+table inet lks_filter {
+
+	# Sources that exceeded the new-connection rate: blocked for 10 minutes.
+	set blocklist_v4 {
+		type ipv4_addr
+		flags dynamic, timeout
+		timeout 10m
+		size 65536
+	}
+	set blocklist_v6 {
+		type ipv6_addr
+		flags dynamic, timeout
+		timeout 10m
+		size 65536
+	}
+	# Per-source meters for new HTTP(S) connections.
+	set http_meter_v4 {
+		type ipv4_addr
+		flags dynamic, timeout
+		timeout 1m
+		size 65536
+	}
+	set http_meter_v6 {
+		type ipv6_addr
+		flags dynamic, timeout
+		timeout 1m
+		size 65536
+	}
+
+	chain prerouting_raw {
+		type filter hook prerouting priority raw; policy accept;
+		# Bogon / martian sources on the public interface (extend for your uplink).
+		ip saddr { 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } iif != "lo" drop
+		ip6 saddr { ::1, ::ffff:0:0/96 } iif != "lo" drop
+		# Drop TCP packets with impossible flag combinations before conntrack.
+		tcp flags & (fin|syn) == (fin|syn) drop
+		tcp flags & (syn|rst) == (syn|rst) drop
+		tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 drop
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ip saddr @blocklist_v4 drop
+		ip6 saddr @blocklist_v6 drop
+		ct state invalid drop
+		ct state established,related accept
+
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		fib saddr . iif oif missing drop
+		meta l4proto icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+		icmp type echo-request limit rate 10/second burst 20 packets accept
+		icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+
+		# New TCP connections must start with SYN only.
+		tcp flags & (syn|ack|fin|rst) != syn ct state new drop
+
+		# SSH: management networks only, with a per-source rate limit.
+		ip saddr $MGMT_V4 tcp dport 22 ct state new limit rate 10/minute burst 20 packets accept
+		ip6 saddr $MGMT_V6 tcp dport 22 ct state new limit rate 10/minute burst 20 packets accept
+
+		# HTTP(S): sources opening more than 50 new connections/s go to the blocklist.
+		tcp dport { 80, 443 } ct state new update @http_meter_v4 { ip saddr limit rate over 50/second burst 100 packets } add @blocklist_v4 { ip saddr } drop
+		tcp dport { 80, 443 } ct state new update @http_meter_v6 { ip6 saddr limit rate over 50/second burst 100 packets } add @blocklist_v6 { ip6 saddr } drop
+		tcp dport { 80, 443 } ct state new accept
+		udp dport 443 accept                     # HTTP/3 (QUIC); remove if not served
+
+		limit rate 10/minute burst 20 packets log prefix "lks-C in-drop: " level info
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oif "lo" accept
+		ct state invalid drop
+		ct state established,related accept
+		meta l4proto { icmp, ipv6-icmp } accept
+
+		ip daddr $DNS_V4 meta l4proto { tcp, udp } th dport 53 accept
+		ip6 daddr $DNS_V6 meta l4proto { tcp, udp } th dport 53 accept
+		udp dport 123 accept                                 # NTP (chrony/timesyncd)
+		ip daddr $LOGHOST_V4 tcp dport 6514 accept           # syslog over TLS (RFC 5425)
+
+		# The web server never initiates outbound connections except to the app
+		# (loopback, already accepted). Anything else from its UID is logged and refused.
+		meta skuid $UID_WEB limit rate 6/minute log prefix "lks-C web-egress: " level warn
+		meta skuid $UID_WEB reject with icmpx type admin-prohibited
+
+		# The application may call its upstream API only over HTTPS.
+		meta skuid $UID_APP tcp dport 443 accept
+		meta skuid $UID_APP reject with icmpx type admin-prohibited
+
+		# Root-owned system processes (dnf/zypper, ACME client) and the Debian/Ubuntu
+		# apt download sandbox user: package mirrors and the ACME CA over HTTP(S).
+		meta skuid { 0, $UID_APT } tcp dport { 80, 443 } accept
+
+		limit rate 10/minute burst 20 packets log prefix "lks-C out-reject: " level info
+		reject with icmpx type admin-prohibited
+	}
+}

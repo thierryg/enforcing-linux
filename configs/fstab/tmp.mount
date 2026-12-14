@@ -1,0 +1,27 @@
+# /etc/systemd/system/tmp.mount — /tmp on a size-capped tmpfs
+# [LAB ONLY] Install: cp tmp.mount /etc/systemd/system/ && systemctl daemon-reload && systemctl enable tmp.mount
+# Most distributions already ship /usr/lib/systemd/system/tmp.mount (systemd upstream).
+# Prefer a drop-in (systemctl edit tmp.mount) that only overrides Options= when it exists.
+# Do not define /tmp in /etc/fstab as well: fstab entries take precedence and generate
+# their own tmp.mount unit.
+# Reference: systemd.mount(5), tmpfs(5); upstream units/tmp.mount.
+
+[Unit]
+Description=Temporary Directory /tmp (hardened)
+Documentation=man:file-hierarchy(7) man:tmpfs(5)
+ConditionPathIsSymbolicLink=!/tmp
+DefaultDependencies=no
+Conflicts=umount.target
+Before=local-fs.target umount.target
+After=swap.target
+
+[Mount]
+What=tmpfs
+Where=/tmp
+Type=tmpfs
+# nr_inodes caps inode exhaustion; size caps memory use (default would be 50% of RAM).
+# Add "noswap" on kernels >= 6.4 if secrets must never reach swap.
+Options=mode=1777,strictatime,nosuid,nodev,noexec,size=2G,nr_inodes=1m,inode64
+
+[Install]
+WantedBy=local-fs.target

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config SECURITY_ENFORCER
+	bool "Enforcer: example deny-list LSM (implementation cookbook)"
+	depends on SECURITY && NET
+	select SECURITYFS
+	select SECURITY_NETWORK
+	default n
+	help
+	  Enforcer is a small teaching LSM. It denies execution of listed
+	  files for every task, and confines tasks that execute listed files:
+	  confined tasks cannot open listed files, connect or send to listed
+	  IPv4/IPv6 prefixes and ports, signal or ptrace unconfined tasks, or
+	  (optionally) trigger kernel module autoloading. The policy is loaded
+	  through /sys/kernel/security/enforcer/ and the LSM supports
+	  permissive and enforcing modes plus a write-once lock.
+
+	  It is not a substitute for SELinux, AppArmor, Landlock or a BPF LSM
+	  policy: it is a deny-list and exists to show how an in-tree LSM is
+	  structured.
+
+	  To enable it at boot, add "enforcer" to CONFIG_LSM or to the lsm=
+	  boot parameter. The enforcer= boot parameter accepts "off",
+	  "permissive" and "enforcing".
+
+	  If you are unsure how to answer this question, answer N.
+
+config SECURITY_ENFORCER_DEFAULT_ENFORCING
+	bool "Start Enforcer in enforcing mode"
+	depends on SECURITY_ENFORCER
+	default n
+	help
+	  Boot in enforcing mode instead of permissive mode. Enforcer is a
+	  deny-list, so with an empty policy nothing is denied in either
+	  mode; the setting only matters once a policy has been loaded
+	  through securityfs. The enforcer= boot parameter overrides this
+	  choice. Say N to start in permissive mode, which logs would-be
+	  denials without blocking them.

@@ -1,0 +1,904 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# lks-sanity -- read-only Linux system sanity-check runner.
+#
+# Part of "Linux Kernel Security & System Hardening", chapter 30
+# (docs/30-testing-and-sanity-checks). This tool answers "is this system
+# healthy right now?" (kernel taint, kernel log triage, hardware error
+# counters, failed services, package integrity, filesystem state, clock).
+# Security *posture* (hardening scores, compliance) is the job of
+# scripts/audit/lks-audit, which this tool can call with --with-audit.
+#
+# Contract:
+#   * Read-only. It never writes outside $TMPDIR, never loads modules,
+#     never changes sysctls, never repairs anything.
+#   * Runs unprivileged. Checks that need root report
+#     "SKIPPED (needs root)" instead of failing.
+#   * Exit codes: 0 = no WARN/FAIL, 1 = at least one WARN,
+#     2 = at least one FAIL, 64 = usage error, 70 = internal error.
+#
+# Testing hooks (used by tests/sanity/run-tests.sh, never needed in
+# production): LKS_SANITY_PROC, LKS_SANITY_SYS and LKS_SANITY_DMESG_FILE
+# redirect /proc, /sys and the kernel log to fixtures.
+
+set -euo pipefail
+shopt -s nullglob
+
+readonly LKS_SANITY_VERSION="1.0.0"
+readonly EX_OK=0 EX_WARN=1 EX_FAIL=2 EX_USAGE=64 EX_SOFTWARE=70
+
+PROC="${LKS_SANITY_PROC:-/proc}"
+SYS="${LKS_SANITY_SYS:-/sys}"
+DMESG_FILE="${LKS_SANITY_DMESG_FILE:-}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# ---------------------------------------------------------------- options --
+FORMAT="text"
+COLOR="auto"
+VERBOSE=0
+QUICK=0
+PKG_TIMEOUT=600
+BASELINE=""
+WITH_AUDIT=0
+SKIP_IDS=""
+SUBCOMMAND=""
+
+# ----------------------------------------------------------------- state --
+declare -a R_ID=() R_GROUP=() R_STATUS=() R_SUMMARY=() R_DETAIL=()
+IS_ROOT=0
+[[ "${EUID:-$(id -u)}" -eq 0 ]] && IS_ROOT=1
+DISTRO_ID="unknown" DISTRO_VERSION="unknown" DISTRO_FAMILY="unknown" PKG_MANAGER="none"
+TMPD=""
+
+usage() {
+	cat <<'EOF'
+Usage: lks-sanity [OPTIONS] SUBCOMMAND
+
+Read-only sanity checks for a Linux system (kernel and user space).
+
+Subcommands:
+  kernel       taint flags, kernel log triage, CPU vulnerabilities,
+               lockdown/LSM/module-signing state, OOM history, PSI, sysctl drift
+  hardware     EDAC, PCIe AER, HardwareCorrupted memory, MCE/RAS, thermal, SMART
+  services     systemd state, failed system/user units, journal errors, coredumps
+  packages     package-manager integrity verification, pending reboot
+  userspace    filesystems (read-only remounts, error counters, space, inodes),
+               clock synchronization
+  all          everything above
+  decode-taint N   decode a /proc/sys/kernel/tainted value and exit
+
+Options:
+  -j, --json            JSON output (on stdout)
+  -f, --format FMT      text (default) or json
+      --no-color        disable ANSI colors in text mode
+  -v, --verbose         print the detail of every check (text mode)
+  -q, --quick           skip slow checks (full package file verification)
+      --pkg-timeout S   timeout for package verification (default 600 s)
+      --baseline FILE   sysctl baseline ("key = value" lines) for drift check
+      --skip ID[,ID]    skip checks by id (e.g. kernel.psi,hw.thermal)
+      --with-audit      also run scripts/audit/lks-audit if present
+                        (arguments from $LKS_AUDIT_ARGS)
+  -V, --version         print version and exit
+  -h, --help            print this help and exit
+
+Exit codes: 0 all checks PASS/INFO/SKIPPED, 1 at least one WARN,
+            2 at least one FAIL, 64 usage error, 70 internal error.
+EOF
+}
+
+die_usage() { printf 'lks-sanity: %s\n' "$1" >&2; printf "Try 'lks-sanity --help'.\n" >&2; exit "$EX_USAGE"; }
+
+# shellcheck disable=SC2329  # invoked through the EXIT trap
+cleanup() { [[ -n "$TMPD" && -d "$TMPD" ]] && rm -rf -- "$TMPD"; return 0; }
+trap cleanup EXIT
+trap 'printf "lks-sanity: internal error at line %s\n" "$LINENO" >&2; exit $EX_SOFTWARE' ERR
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Run a command with a timeout when timeout(1) exists.
+run_to() {
+	local secs=$1; shift
+	if have timeout; then timeout --kill-after=10 "$secs" "$@"; else "$@"; fi
+}
+
+skipped_id() {
+	local id=$1
+	[[ -n "$SKIP_IDS" ]] || return 1
+	[[ ",$SKIP_IDS," == *",$id,"* ]]
+}
+
+# record ID GROUP STATUS SUMMARY [DETAIL]
+record() {
+	local id=$1 group=$2 status=$3 summary=$4 detail=${5:-}
+	R_ID+=("$id"); R_GROUP+=("$group"); R_STATUS+=("$status")
+	R_SUMMARY+=("$summary"); R_DETAIL+=("$detail")
+}
+
+need_root() { record "$1" "$2" "SKIPPED" "SKIPPED (needs root): $3"; }
+
+# ------------------------------------------------------- distro detection --
+detect_distro() {
+	local osr=""
+	for f in /etc/os-release /usr/lib/os-release; do
+		[[ -r "$f" ]] && { osr=$f; break; }
+	done
+	if [[ -n "$osr" ]]; then
+		local id="" ver="" like=""
+		id=$(sed -n 's/^ID=//p' "$osr" | tr -d '"' | head -n1)
+		ver=$(sed -n 's/^VERSION_ID=//p' "$osr" | tr -d '"' | head -n1)
+		like=$(sed -n 's/^ID_LIKE=//p' "$osr" | tr -d '"' | head -n1)
+		DISTRO_ID=${id:-unknown}
+		DISTRO_VERSION=${ver:-rolling}
+		case " $DISTRO_ID $like " in
+			*" debian "*|*" ubuntu "*) DISTRO_FAMILY="debian" ;;
+			*" rhel "*|*" fedora "*|*" centos "*|*" amzn "*) DISTRO_FAMILY="rhel" ;;
+			*" suse "*|*" opensuse "*|*" sles "*|*" opensuse-tumbleweed "*) DISTRO_FAMILY="suse" ;;
+			*" arch "*) DISTRO_FAMILY="arch" ;;
+			*" gentoo "*) DISTRO_FAMILY="gentoo" ;;
+			*" alpine "*) DISTRO_FAMILY="alpine" ;;
+			*" void "*) DISTRO_FAMILY="void" ;;
+			*" nixos "*) DISTRO_FAMILY="nixos" ;;
+		esac
+	fi
+	# Package manager: prefer the native one for the family, then probe.
+	case "$DISTRO_FAMILY" in
+		debian) have dpkg && PKG_MANAGER="dpkg" ;;
+		rhel|suse) have rpm && PKG_MANAGER="rpm" ;;
+		arch) have pacman && PKG_MANAGER="pacman" ;;
+		gentoo) if have qcheck || have equery; then PKG_MANAGER="portage"; fi ;;
+		alpine) have apk && PKG_MANAGER="apk" ;;
+		void) have xbps-pkgdb && PKG_MANAGER="xbps" ;;
+		nixos) have nix-store && PKG_MANAGER="nix" ;;
+	esac
+	if [[ "$PKG_MANAGER" == "none" ]]; then
+		local pm
+		for pm in dpkg rpm pacman apk xbps-pkgdb nix-store; do
+			if have "$pm"; then
+				case "$pm" in xbps-pkgdb) PKG_MANAGER="xbps" ;; nix-store) PKG_MANAGER="nix" ;; *) PKG_MANAGER=$pm ;; esac
+				break
+			fi
+		done
+	fi
+}
+
+# ---------------------------------------------------------- taint decoding --
+# Bit table from Documentation/admin-guide/tainted-kernels.rst and
+# kernel/panic.c taint_flags[] (mainline 7.4-rc6: 20 flags, bits 0..19).
+# Format: bit|letter|severity|description. Severity drives the check result.
+readonly -a TAINT_TABLE=(
+	"0|P|INFO|proprietary module was loaded"
+	"1|F|WARN|module was force loaded"
+	"2|S|WARN|kernel running on an out-of-specification system"
+	"3|R|WARN|module was force unloaded"
+	"4|M|FAIL|processor reported a Machine Check Exception (MCE)"
+	"5|B|FAIL|bad page referenced or unexpected page flags"
+	"6|U|WARN|taint requested by a user-space application"
+	"7|D|FAIL|kernel died recently (OOPS or BUG)"
+	"8|A|WARN|ACPI table overridden by user"
+	"9|W|WARN|kernel issued a warning (WARN)"
+	"10|C|INFO|staging driver was loaded"
+	"11|I|INFO|workaround for a platform firmware bug applied"
+	"12|O|INFO|externally-built (out-of-tree) module was loaded"
+	"13|E|WARN|unsigned module was loaded"
+	"14|L|FAIL|soft lockup occurred"
+	"15|K|INFO|kernel has been live patched"
+	"16|X|INFO|auxiliary taint (distribution-defined)"
+	"17|T|INFO|kernel built with the struct randomization plugin"
+	"18|N|WARN|an in-kernel test (e.g. KUnit) has been run"
+	"19|J|WARN|user space used a mutating debug operation in fwctl"
+)
+
+# decode_taint VALUE -> prints "letters|worst|line1;line2;..."
+decode_taint() {
+	local val=$1 letters="" worst="PASS" lines="" entry bit letter sev desc
+	[[ "$val" =~ ^[0-9]+$ ]] || { echo "|FAIL|invalid taint value: $val"; return 0; }
+	for entry in "${TAINT_TABLE[@]}"; do
+		IFS='|' read -r bit letter sev desc <<<"$entry"
+		if (( (val >> bit) & 1 )); then
+			letters+=$letter
+			lines+="bit ${bit} (${letter}, $((1 << bit))): ${desc} [${sev}];"
+			case "$sev" in
+				FAIL) worst="FAIL" ;;
+				WARN) [[ "$worst" == "FAIL" ]] || worst="WARN" ;;
+				INFO) [[ "$worst" == "PASS" ]] && worst="INFO" ;;
+			esac
+		fi
+	done
+	# Bits above the known table: flag them for review.
+	if (( val >> ${#TAINT_TABLE[@]} )); then
+		lines+="unknown bits set above bit $(( ${#TAINT_TABLE[@]} - 1 )) (newer kernel?): value $(( val >> ${#TAINT_TABLE[@]} << ${#TAINT_TABLE[@]} )) [WARN];"
+		[[ "$worst" == "FAIL" ]] || worst="WARN"
+	fi
+	echo "${letters}|${worst}|${lines}"
+}
+
+# ------------------------------------------------------------ kernel log --
+# Fill $TMPD/klog with the current-boot kernel log, or return 1.
+KLOG_SOURCE=""
+load_klog() {
+	[[ -n "$KLOG_SOURCE" ]] && { [[ "$KLOG_SOURCE" != "none" ]]; return; }
+	local out="$TMPD/klog"
+	if [[ -n "$DMESG_FILE" ]]; then
+		if [[ -r "$DMESG_FILE" ]]; then cp -- "$DMESG_FILE" "$out"; KLOG_SOURCE="file:$DMESG_FILE"; return 0; fi
+		KLOG_SOURCE="none"; return 1
+	fi
+	if have dmesg && dmesg --notime >"$out" 2>/dev/null && [[ -s "$out" ]]; then
+		KLOG_SOURCE="dmesg"; return 0
+	fi
+	# journald: members of adm/systemd-journal can read the kernel log
+	# even when kernel.dmesg_restrict=1.
+	if have journalctl && journalctl -k -b -o cat --no-pager -q >"$out" 2>/dev/null && [[ -s "$out" ]]; then
+		KLOG_SOURCE="journalctl -k -b"; return 0
+	fi
+	KLOG_SOURCE="none"; return 1
+}
+
+# count_klog ERE -> number of matching lines
+count_klog() { grep -E -c -- "$1" "$TMPD/klog" 2>/dev/null || true; }
+first_klog() { grep -E -m "${2:-3}" -- "$1" "$TMPD/klog" 2>/dev/null | cut -c1-200 | tr '\n' ';' || true; }
+
+check_klog_triage() {
+	local id="kernel.log" g="kernel"
+	skipped_id "$id" && return 0
+	if ! load_klog; then
+		need_root "$id" "$g" "kernel log not readable (dmesg_restrict=1 and no journal access; add the user to adm/systemd-journal or run as root)"
+		return 0
+	fi
+	# Category | ERE | severity
+	local -a cats=(
+		"oops|Oops|FAIL"
+		"bug|(^|[^A-Za-z_])BUG: |FAIL"
+		"panic|Kernel panic|FAIL"
+		"kasan/kfence/ubsan|(KASAN|KFENCE|KMSAN|KCSAN): |UBSAN: |FAIL"
+		"lockdep|possible (circular|recursive) locking|inconsistent lock state|FAIL"
+		"soft/hard lockup|soft lockup|hard LOCKUP|rcu_(sched|preempt) detected stall|FAIL"
+		"hung task|blocked for more than [0-9]+ seconds|WARN"
+		"warn|WARNING: (CPU|at) |WARN"
+		"mce|[Mm]achine [Cc]heck|mce: \\[Hardware Error\\]|FAIL"
+		"hardware error|\\[Hardware Error\\]|EDAC .*(CE|UE) |WARN"
+		"pcie aer|AER: .*(Corrected|Uncorrect|Fatal)|WARN"
+		"i/o error|I/O error|blk_update_request|critical medium error|Buffer I/O error|WARN"
+		"fs error|(EXT4-fs|XFS|BTRFS)( \\(.*\\))?:? .*(error|corrupt)|FAIL"
+		"oom|Out of memory|oom-kill:|WARN"
+		"segfault|segfault at|INFO"
+		"firmware bug|\\[Firmware Bug\\]|INFO"
+	)
+	local c name re sev n worst="PASS" summ="" det="source=${KLOG_SOURCE};"
+	for c in "${cats[@]}"; do
+		name=${c%%|*}; sev=${c##*|}; re=${c#*|}; re=${re%|*}
+		n=$(count_klog "$re")
+		if (( n > 0 )); then
+			summ+="${name}=${n} "
+			det+="[${name}] $(first_klog "$re" 2)"
+			case "$sev" in
+				FAIL) worst="FAIL" ;;
+				WARN) [[ "$worst" == "FAIL" ]] || worst="WARN" ;;
+				INFO) [[ "$worst" == "PASS" ]] && worst="INFO" ;;
+			esac
+		fi
+	done
+	[[ -n "$summ" ]] || summ="no oops/BUG/WARN/MCE/AER/I/O/OOM/lockup patterns this boot"
+	record "$id" "$g" "$worst" "kernel log: ${summ% }" "$det"
+}
+
+# ---------------------------------------------------------- kernel checks --
+check_kernel_version() {
+	local id="kernel.version"; skipped_id "$id" && return 0
+	local rel cmdline=""
+	rel=$(uname -r)
+	[[ -r "$PROC/cmdline" ]] && cmdline=$(tr -d '\0' <"$PROC/cmdline" | cut -c1-300)
+	record "$id" kernel INFO "kernel $rel ($(uname -m))" "cmdline: $cmdline"
+}
+
+check_taint() {
+	local id="kernel.taint"; skipped_id "$id" && return 0
+	local f="$PROC/sys/kernel/tainted" val res letters worst lines
+	if [[ ! -r "$f" ]]; then record "$id" kernel SKIPPED "SKIPPED: $f not readable"; return 0; fi
+	val=$(<"$f")
+	res=$(decode_taint "$val")
+	IFS='|' read -r letters worst lines <<<"$res"
+	if [[ "$val" == "0" ]]; then
+		record "$id" kernel PASS "kernel not tainted (0)"
+	else
+		record "$id" kernel "$worst" "kernel tainted: $val [$letters]" "$lines"
+	fi
+}
+
+check_vulnerabilities() {
+	local id="kernel.cpu_vulns"; skipped_id "$id" && return 0
+	local d="$SYS/devices/system/cpu/vulnerabilities" f name txt vuln="" unk="" n=0
+	if [[ ! -d "$d" ]]; then record "$id" kernel SKIPPED "SKIPPED: $d absent (kernel < 4.15 or non-x86/arm64 arch)"; return 0; fi
+	for f in "$d"/*; do
+		[[ -r "$f" ]] || continue
+		n=$((n + 1)); name=${f##*/}; txt=$(<"$f")
+		case "$txt" in
+			Vulnerable*) vuln+="${name}: ${txt}; " ;;
+			"Not affected"*|Mitigation*) ;;
+			*Unknown*) unk+="${name}: ${txt}; " ;;
+		esac
+	done
+	if [[ -n "$vuln" ]]; then
+		record "$id" kernel WARN "CPU vulnerabilities without full mitigation: $(grep -o ';' <<<"$vuln" | wc -l) of $n" "$vuln$unk"
+	elif [[ -n "$unk" ]]; then
+		record "$id" kernel INFO "$n CPU vulnerability entries, some status unknown" "$unk"
+	else
+		record "$id" kernel PASS "$n CPU vulnerability entries: all 'Not affected' or 'Mitigation'"
+	fi
+}
+
+check_lockdown_lsm_modsig() {
+	local id="kernel.security_state"; skipped_id "$id" && return 0
+	local lsm="unreadable" lockdown="unreadable" sig="unknown" ld=""
+	[[ -r "$SYS/kernel/security/lsm" ]] && lsm=$(<"$SYS/kernel/security/lsm")
+	if [[ -r "$SYS/kernel/security/lockdown" ]]; then
+		ld=$(<"$SYS/kernel/security/lockdown"); lockdown=$(grep -o '\[[a-z]*\]' <<<"$ld" | tr -d '[]' || true)
+	fi
+	[[ -r "$SYS/module/module/parameters/sig_enforce" ]] && sig=$(<"$SYS/module/module/parameters/sig_enforce")
+	# Informational only: hardening *posture* is judged by lks-audit (docs/21).
+	record "$id" kernel INFO "LSMs=${lsm:-none} lockdown=${lockdown:-?} module.sig_enforce=${sig}" \
+		"See docs/04-lsm, docs/17-secure-boot and scripts/audit/lks-audit for the posture assessment."
+}
+
+check_oom_history() {
+	local id="kernel.oom"; skipped_id "$id" && return 0
+	local n=""
+	[[ -r "$PROC/vmstat" ]] && n=$(awk '$1=="oom_kill"{print $2}' "$PROC/vmstat")
+	if [[ -z "$n" ]]; then record "$id" kernel SKIPPED "SKIPPED: oom_kill counter absent from $PROC/vmstat (kernel < 4.13)"; return 0; fi
+	if (( n > 0 )); then
+		record "$id" kernel WARN "$n OOM kill(s) since boot (/proc/vmstat oom_kill)"
+	else
+		record "$id" kernel PASS "no OOM kills since boot"
+	fi
+}
+
+check_psi() {
+	local id="kernel.psi"; skipped_id "$id" && return 0
+	local res f some avg10 avg300 det="" worst="PASS"
+	if [[ ! -r "$PROC/pressure/memory" ]]; then
+		record "$id" kernel SKIPPED "SKIPPED: PSI not available (CONFIG_PSI=n or psi=0)"; return 0
+	fi
+	for res in cpu memory io; do
+		f="$PROC/pressure/$res"; [[ -r "$f" ]] || continue
+		some=$(grep '^some' "$f" || true)
+		avg10=$(sed -n 's/.*avg10=\([0-9.]*\).*/\1/p' <<<"$some")
+		avg300=$(sed -n 's/.*avg300=\([0-9.]*\).*/\1/p' <<<"$some")
+		det+="${res}: some avg10=${avg10} avg300=${avg300}; "
+		# Sustained (5 min) stall > 20% of wall time on memory or io is a red flag.
+		if [[ "$res" != "cpu" ]] && awk -v a="${avg300:-0}" 'BEGIN{exit !(a > 20)}'; then worst="WARN"; fi
+	done
+	record "$id" kernel "$worst" "pressure stall (PSI): ${det%; }"
+}
+
+check_sysctl_drift() {
+	local id="kernel.sysctl_drift"; skipped_id "$id" && return 0
+	if [[ -z "$BASELINE" ]]; then
+		record "$id" kernel SKIPPED "SKIPPED: no --baseline FILE given"; return 0
+	fi
+	[[ -r "$BASELINE" ]] || { record "$id" kernel FAIL "baseline $BASELINE not readable"; return 0; }
+	local line key want path have_v drift="" n=0 bad=0 unread=0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		line=${line%%#*}; [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+		key=$(sed 's/[[:space:]]*=.*//; s/^[[:space:]]*//' <<<"$line")
+		want=$(sed 's/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//' <<<"$line")
+		path="$PROC/sys/${key//.//}"
+		n=$((n + 1))
+		if [[ ! -r "$path" ]]; then unread=$((unread + 1)); continue; fi
+		have_v=$(tr -s '[:space:]' ' ' <"$path" | sed 's/ $//')
+		want=$(tr -s '[:space:]' ' ' <<<"$want" | sed 's/ $//')
+		if [[ "$have_v" != "$want" ]]; then bad=$((bad + 1)); drift+="${key}: want '${want}' have '${have_v}'; "; fi
+	done <"$BASELINE"
+	if (( bad > 0 )); then
+		record "$id" kernel WARN "$bad of $n sysctls drifted from baseline ($unread unreadable)" "$drift"
+	elif (( unread > 0 && IS_ROOT == 0 )); then
+		record "$id" kernel INFO "$n sysctls checked, no drift; $unread unreadable (SKIPPED (needs root) for those)"
+	else
+		record "$id" kernel PASS "$n sysctls match baseline"
+	fi
+}
+
+# -------------------------------------------------------- hardware checks --
+check_edac() {
+	local id="hw.edac"; skipped_id "$id" && return 0
+	local mc ce=0 ue=0 n=0 v
+	for mc in "$SYS"/devices/system/edac/mc/mc*; do
+		n=$((n + 1))
+		[[ -r "$mc/ce_count" ]] && { v=$(<"$mc/ce_count"); ce=$((ce + v)); }
+		[[ -r "$mc/ue_count" ]] && { v=$(<"$mc/ue_count"); ue=$((ue + v)); }
+	done
+	if (( n == 0 )); then record "$id" hardware SKIPPED "SKIPPED: no EDAC memory controller registered (no ECC, VM, or driver not loaded)"; return 0; fi
+	if (( ue > 0 )); then record "$id" hardware FAIL "EDAC: $ue uncorrected, $ce corrected memory errors on $n controller(s)"
+	elif (( ce > 0 )); then record "$id" hardware WARN "EDAC: $ce corrected memory errors on $n controller(s)"
+	else record "$id" hardware PASS "EDAC: 0 CE / 0 UE on $n controller(s)"; fi
+}
+
+check_aer() {
+	local id="hw.pcie_aer"; skipped_id "$id" && return 0
+	local dev f fatal=0 nonfatal=0 corr=0 n=0 v det=""
+	for dev in "$SYS"/bus/pci/devices/*; do
+		[[ -r "$dev/aer_dev_correctable" ]] || continue
+		n=$((n + 1))
+		for f in fatal nonfatal correctable; do
+			[[ -r "$dev/aer_dev_$f" ]] || continue
+			v=$(awk '/^TOTAL_ERR/{print $2}' "$dev/aer_dev_$f" 2>/dev/null || true)
+			[[ "$v" =~ ^[0-9]+$ ]] || continue
+			(( v > 0 )) && det+="${dev##*/} ${f}=${v}; "
+			case "$f" in fatal) fatal=$((fatal + v)) ;; nonfatal) nonfatal=$((nonfatal + v)) ;; correctable) corr=$((corr + v)) ;; esac
+		done
+	done
+	if (( n == 0 )); then record "$id" hardware SKIPPED "SKIPPED: no AER statistics in sysfs (no AER-capable ports, or kernel < 4.17)"; return 0; fi
+	if (( fatal + nonfatal > 0 )); then record "$id" hardware FAIL "PCIe AER: fatal=$fatal nonfatal=$nonfatal correctable=$corr ($n devices)" "$det"
+	elif (( corr > 0 )); then record "$id" hardware WARN "PCIe AER: correctable=$corr ($n devices)" "$det"
+	else record "$id" hardware PASS "PCIe AER: no errors on $n AER-capable devices"; fi
+}
+
+check_hwpoison() {
+	local id="hw.memory_poison"; skipped_id "$id" && return 0
+	local kb
+	kb=$(awk '/^HardwareCorrupted:/{print $2}' "$PROC/meminfo" 2>/dev/null || true)
+	if [[ -z "$kb" ]]; then record "$id" hardware SKIPPED "SKIPPED: HardwareCorrupted not in meminfo (CONFIG_MEMORY_FAILURE=n)"; return 0; fi
+	if (( kb > 0 )); then record "$id" hardware FAIL "${kb} kB of memory poisoned (HardwareCorrupted)"
+	else record "$id" hardware PASS "no poisoned memory pages (HardwareCorrupted: 0 kB)"; fi
+}
+
+check_ras() {
+	local id="hw.ras"; skipped_id "$id" && return 0
+	if have ras-mc-ctl; then
+		if (( IS_ROOT )); then
+			local out
+			out=$(run_to 60 ras-mc-ctl --summary 2>&1 || true)
+			if grep -qiE 'No (Memory|PCIe AER|MCE|Extlog|devlink|disk|Memory failure) errors' <<<"$out" && ! grep -qE '[0-9]+ (errors|events)' <<<"$out"; then
+				record "$id" hardware PASS "rasdaemon: no recorded errors"
+			else
+				record "$id" hardware WARN "rasdaemon has recorded events (ras-mc-ctl --summary)" "$(head -c 600 <<<"$out" | tr '\n' ';')"
+			fi
+		else
+			need_root "$id" hardware "ras-mc-ctl reads the rasdaemon SQLite database"
+		fi
+	elif have mcelog; then
+		if (( IS_ROOT )); then
+			record "$id" hardware INFO "mcelog installed; review 'mcelog --client' or /var/log/mcelog"
+		else
+			need_root "$id" hardware "mcelog client socket"
+		fi
+	else
+		record "$id" hardware SKIPPED "SKIPPED: neither rasdaemon nor mcelog installed"
+	fi
+}
+
+check_thermal() {
+	local id="hw.thermal"; skipped_id "$id" && return 0
+	# Judge each zone against its own "critical" trip point when it has one.
+	# Zones without a trip point (e.g. x86_pkg_temp) are judged against a
+	# fixed 100 C, because laptop CPU packages routinely run at 90-98 C
+	# under load: that is throttling by design, not a fault.
+	local z t tp crit typ n=0 max=-1000000 maxz="" worst="PASS" det=""
+	for z in "$SYS"/class/thermal/thermal_zone*; do
+		t=$(cat -- "$z/temp" 2>/dev/null) || continue
+		[[ "$t" =~ ^-?[0-9]+$ ]] || continue
+		n=$((n + 1)); typ=$(cat -- "$z/type" 2>/dev/null || echo "?")
+		crit=""
+		for tp in "$z"/trip_point_*_type; do
+			[[ "$(cat -- "$tp" 2>/dev/null)" == "critical" ]] || continue
+			crit=$(cat -- "${tp%_type}_temp" 2>/dev/null || true)
+			[[ "$crit" =~ ^[0-9]+$ ]] && (( crit > 0 )) && break
+			crit=""
+		done
+		if (( t > max )); then max=$t; maxz="${z##*/}($typ)"; fi
+		if [[ -n "$crit" ]]; then
+			if (( t >= crit - 5000 )); then worst="FAIL"; det+="${typ}: $((t / 1000)) C, critical trip $((crit / 1000)) C; "
+			elif (( t >= crit - 15000 )); then [[ "$worst" == "FAIL" ]] || worst="WARN"; det+="${typ}: $((t / 1000)) C, critical trip $((crit / 1000)) C; "; fi
+		elif (( t >= 100000 )); then
+			[[ "$worst" == "FAIL" ]] || worst="WARN"; det+="${typ}: $((t / 1000)) C (no critical trip point); "
+		fi
+	done
+	if (( n == 0 )); then record "$id" hardware SKIPPED "SKIPPED: no readable thermal zones"; return 0; fi
+	record "$id" hardware "$worst" "$n thermal zones; hottest $maxz at $((max / 1000)) C" "$det"
+}
+
+check_smart() {
+	local id="hw.smart"; skipped_id "$id" && return 0
+	if ! have smartctl; then record "$id" hardware SKIPPED "SKIPPED: smartctl (smartmontools) not installed"; return 0; fi
+	if (( ! IS_ROOT )); then need_root "$id" hardware "smartctl opens block devices with SG_IO/NVMe admin commands"; return 0; fi
+	local dev out bad="" n=0
+	while read -r dev _; do
+		[[ -n "$dev" ]] || continue
+		n=$((n + 1))
+		out=$(run_to 60 smartctl -H "$dev" 2>&1 || true)
+		grep -qE 'PASSED|: OK' <<<"$out" || bad+="${dev}: $(grep -E 'result|Status' <<<"$out" | head -n1); "
+	done < <(smartctl --scan 2>/dev/null || true)
+	if (( n == 0 )); then record "$id" hardware SKIPPED "SKIPPED: smartctl --scan found no devices"
+	elif [[ -n "$bad" ]]; then record "$id" hardware FAIL "SMART health not PASSED on some devices" "$bad"
+	else record "$id" hardware PASS "SMART overall health PASSED on $n device(s)"; fi
+}
+
+# -------------------------------------------------------- services checks --
+check_systemd_state() {
+	local g="services"
+	if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+		record "services.systemd" "$g" SKIPPED "SKIPPED: systemd is not PID 1"; return 0
+	fi
+	local id="services.state" st
+	if ! skipped_id "$id"; then
+		st=$(systemctl is-system-running 2>/dev/null || true)
+		case "$st" in
+			running) record "$id" "$g" PASS "systemd state: running" ;;
+			degraded) record "$id" "$g" WARN "systemd state: degraded (at least one unit failed)" ;;
+			starting|initializing) record "$id" "$g" INFO "systemd state: $st (boot not finished)" ;;
+			*) record "$id" "$g" FAIL "systemd state: ${st:-unknown}" ;;
+		esac
+	fi
+	id="services.failed_system"
+	if ! skipped_id "$id"; then
+		local failed
+		failed=$(systemctl list-units --state=failed --no-legend --plain --no-pager 2>/dev/null | awk '{print $1}' | tr '\n' ' ' || true)
+		if [[ -n "${failed// /}" ]]; then
+			record "$id" "$g" WARN "failed system units: $(wc -w <<<"$failed")" "$failed"
+		else
+			record "$id" "$g" PASS "no failed system units"
+		fi
+	fi
+	id="services.failed_user"
+	if ! skipped_id "$id"; then
+		local uf
+		if (( IS_ROOT )); then
+			record "$id" "$g" SKIPPED "SKIPPED: running as root (no user manager to query)"
+		elif uf=$(systemctl --user list-units --state=failed --no-legend --plain --no-pager 2>/dev/null); then
+			uf=$(awk '{print $1}' <<<"$uf" | tr '\n' ' ')
+			if [[ -n "${uf// /}" ]]; then record "$id" "$g" WARN "failed user units: $(wc -w <<<"$uf")" "$uf"
+			else record "$id" "$g" PASS "no failed user units"; fi
+		else
+			record "$id" "$g" SKIPPED "SKIPPED: no user systemd instance reachable"
+		fi
+	fi
+	id="services.journal_errors"
+	if ! skipped_id "$id"; then
+		local je n
+		# Only the emitting identifiers are reported (not message bodies),
+		# so that the output can be shared without leaking user data.
+		if je=$(journalctl -b -p err -o json --output-fields=SYSLOG_IDENTIFIER,_COMM --no-pager -q 2>/dev/null); then
+			n=$(grep -c . <<<"$je" || true)
+			if (( n == 0 )); then record "$id" "$g" PASS "no journal entries at priority err or higher this boot"
+			elif (( IS_ROOT == 0 )) && ! id -nG | grep -qwE 'adm|systemd-journal|wheel'; then
+				record "$id" "$g" INFO "$n err+ entries visible to this user only (needs root or adm/systemd-journal for system journal)"
+			else
+				record "$id" "$g" INFO "$n journal entries at priority err or higher this boot (journalctl -b -p err)" \
+					"top identifiers: $(sed -n 's/.*"SYSLOG_IDENTIFIER":"\([^"]*\)".*/\1/p; t; s/.*"_COMM":"\([^"]*\)".*/\1/p' <<<"$je" | sort | uniq -c | sort -rn | head -n 8 | awk '{printf "%s=%s ", $2, $1}')"
+			fi
+		else
+			need_root "$id" "$g" "journal not readable"
+		fi
+	fi
+	id="services.coredumps"
+	if ! skipped_id "$id"; then
+		if have coredumpctl; then
+			local cd
+			cd=$(coredumpctl list --no-legend --no-pager -q --since="$(uptime -s 2>/dev/null || echo today)" 2>/dev/null | grep -c . || true)
+			if (( cd > 0 )); then record "$id" "$g" WARN "$cd process core dump(s) since boot (coredumpctl list)"
+			else record "$id" "$g" PASS "no core dumps recorded since boot (visible to this user)"; fi
+		else
+			record "$id" "$g" SKIPPED "SKIPPED: coredumpctl not installed"
+		fi
+	fi
+	id="services.boot_time"
+	if ! skipped_id "$id" && have systemd-analyze; then
+		local bt
+		bt=$(systemd-analyze time 2>/dev/null | head -n1 || true)
+		[[ -n "$bt" ]] && record "$id" "$g" INFO "${bt}"
+	fi
+}
+
+# -------------------------------------------------------- packages checks --
+check_packages() {
+	local g="packages" id="packages.verify" out rc=0 n
+	skipped_id "$id" || {
+	case "$PKG_MANAGER" in
+		dpkg)
+			# Fast structural check first: half-installed/unconfigured packages.
+			local aud
+			aud=$(dpkg --audit 2>/dev/null || true)
+			if [[ -n "$aud" ]]; then
+				record "packages.dpkg_audit" "$g" FAIL "dpkg --audit reports broken/half-configured packages" "$(head -c 600 <<<"$aud" | tr '\n' ';')"
+			else
+				record "packages.dpkg_audit" "$g" PASS "dpkg --audit: no broken packages"
+			fi
+			if (( QUICK )); then record "$id" "$g" SKIPPED "SKIPPED: --quick (dpkg --verify not run)"; return 0; fi
+			# dpkg --verify (dpkg >= 1.17) compares on-disk MD5 to the database.
+			# Unprivileged runs cannot read some files (e.g. /etc/sudoers): dpkg
+			# reports those as errors on stderr and we count them separately.
+			out=$(run_to "$PKG_TIMEOUT" dpkg --verify 2>"$TMPD/pkg.err") || rc=$?
+			# Output format (dpkg(1), --verify-format rpm): a 9-character
+			# flag field, an optional "c" for conffiles, then the path; the
+			# third flag is "5" on an MD5 mismatch. "missing" lines are either
+			# truly missing files or, unprivileged, "(Permission denied)".
+			local conf bin missing unread
+			printf '%s\n' "$out" | awk -v d="$TMPD" '
+				/^missing/ { if ($0 ~ /Permission denied/) u++; else if ($2 == "c") c++; else { m++; print > (d "/pkg.missing") } ; next }
+				length($1) == 9 { if ($2 == "c") c++; else if (substr($1,3,1) == "5") { b++; print > (d "/pkg.bin") } }
+				END { printf "%d %d %d %d\n", c, b, m, u > (d "/pkg.counts") }'
+			read -r conf bin missing unread <"$TMPD/pkg.counts"
+			unread=$((unread + $(grep -ciE 'permission denied|cannot open' "$TMPD/pkg.err" || true)))
+			local det=""
+			[[ -f "$TMPD/pkg.bin" ]] && det+=$(head -n 15 "$TMPD/pkg.bin" | tr '\n' ';')
+			[[ -f "$TMPD/pkg.missing" ]] && det+=$(head -n 10 "$TMPD/pkg.missing" | tr '\n' ';')
+			local note=""
+			(( unread > 0 && IS_ROOT == 0 )) && note="; $unread path(s) unreadable unprivileged (re-run as root for full coverage)"
+			if (( rc == 124 || rc == 137 )); then
+				record "$id" "$g" WARN "dpkg --verify timed out after ${PKG_TIMEOUT}s"
+			elif (( bin > 0 )); then
+				record "$id" "$g" FAIL "dpkg --verify: $bin non-conffile checksum mismatch(es), $missing missing file(s), $conf modified conffile(s)${note}" "$det"
+			elif (( missing > 0 )); then
+				record "$id" "$g" WARN "dpkg --verify: $missing missing packaged file(s), $conf modified conffile(s)${note}" "$det"
+			else
+				record "$id" "$g" PASS "dpkg --verify: no checksum mismatches or missing files; $conf modified conffile(s)${note}"
+			fi
+			;;
+		rpm)
+			if (( QUICK )); then
+				out=$(run_to 120 rpm -qa --qf '%{NAME}\n' 2>&1 >/dev/null || true)
+				if [[ -z "$out" ]]; then
+					record "$id" "$g" PASS "rpm database readable (--quick: rpm -Va not run)"
+				else
+					record "$id" "$g" FAIL "rpm database errors" "$(head -c 400 <<<"$out")"
+				fi
+				return 0
+			fi
+			out=$(run_to "$PKG_TIMEOUT" rpm -Va 2>"$TMPD/pkg.err") || rc=$?
+			n=$(grep -E '^..5' <<<"$out" | grep -vcE '^\S+ +c ' || true)
+			if (( rc == 124 || rc == 137 )); then record "$id" "$g" WARN "rpm -Va timed out after ${PKG_TIMEOUT}s"
+			elif (( n > 0 )); then record "$id" "$g" FAIL "rpm -Va: $n non-config digest mismatch(es)" "$(grep -E '^..5' <<<"$out" | grep -vE '^\S+ +c ' | head -n 15 | tr '\n' ';')"
+			else record "$id" "$g" PASS "rpm -Va: no non-config digest mismatches$( (( IS_ROOT )) || echo ' (unprivileged: unreadable files not verified)')"; fi
+			;;
+		pacman)
+			if (( QUICK )); then out=$(run_to "$PKG_TIMEOUT" pacman -Qk 2>&1 | grep -v ' 0 missing files' || true)
+			else out=$(run_to "$PKG_TIMEOUT" pacman -Qkk 2>&1 | grep -vE ' 0 altered files| 0 missing files' || true); fi
+			n=$(grep -cE 'warning|missing|altered' <<<"$out" || true)
+			if (( n > 0 )); then record "$id" "$g" WARN "pacman -Qk$( (( QUICK )) || echo k ): $n warning line(s)" "$(head -n 15 <<<"$out" | tr '\n' ';')"
+			else record "$id" "$g" PASS "pacman -Qk$( (( QUICK )) || echo k ): no missing or altered files"; fi
+			;;
+		apk)
+			out=$(run_to "$PKG_TIMEOUT" apk audit 2>&1 || true)
+			n=$(grep -c . <<<"$out" || true)
+			if (( n > 0 )); then record "$id" "$g" WARN "apk audit: $n changed path(s) vs package database" "$(head -n 15 <<<"$out" | tr '\n' ';')"
+			else record "$id" "$g" PASS "apk audit: no changes"; fi
+			;;
+		portage)
+			if have qcheck; then out=$(run_to "$PKG_TIMEOUT" qcheck --badonly 2>&1 || true)
+			else out=$(run_to "$PKG_TIMEOUT" equery -q check -o '*' 2>&1 || true); fi
+			n=$(grep -ciE 'MD5|SHA1|mtime|does not exist|AFK' <<<"$out" || true)
+			if (( n > 0 )); then record "$id" "$g" WARN "portage file check: $n issue line(s)" "$(head -n 15 <<<"$out" | tr '\n' ';')"
+			else record "$id" "$g" PASS "portage file check: no issues"; fi
+			;;
+		xbps)
+			if (( ! IS_ROOT )); then need_root "$id" "$g" "xbps-pkgdb -a needs to read the root-owned pkgdb"; return 0; fi
+			out=$(run_to "$PKG_TIMEOUT" xbps-pkgdb -a 2>&1) || rc=$?
+			if (( rc != 0 )) || [[ -n "$out" ]]; then record "$id" "$g" WARN "xbps-pkgdb -a reported issues" "$(head -n 15 <<<"$out" | tr '\n' ';')"
+			else record "$id" "$g" PASS "xbps-pkgdb -a: no issues"; fi
+			;;
+		nix)
+			if (( QUICK )); then record "$id" "$g" SKIPPED "SKIPPED: --quick (nix-store --verify --check-contents not run)"; return 0; fi
+			out=$(run_to "$PKG_TIMEOUT" nix-store --verify --check-contents 2>&1) || rc=$?
+			if (( rc != 0 )) || grep -qiE "modified|corrupt|error" <<<"$out"; then record "$id" "$g" FAIL "nix-store --verify --check-contents reported problems" "$(head -n 15 <<<"$out" | tr '\n' ';')"
+			else record "$id" "$g" PASS "nix-store --verify --check-contents: store paths intact"; fi
+			;;
+		*)
+			record "$id" "$g" SKIPPED "SKIPPED: no supported package manager detected"
+			;;
+	esac
+	}
+	id="packages.reboot_required"
+	skipped_id "$id" && return 0
+	if [[ -e /run/reboot-required || -e /var/run/reboot-required ]]; then
+		local pk=""
+		[[ -r /run/reboot-required.pkgs ]] && pk=$(sort -u /run/reboot-required.pkgs | tr '\n' ' ')
+		record "$id" "$g" WARN "reboot required (/run/reboot-required)" "$pk"
+	elif have needs-restarting && [[ "$DISTRO_FAMILY" == "rhel" ]]; then
+		if needs-restarting -r >/dev/null 2>&1; then record "$id" "$g" PASS "needs-restarting -r: no reboot needed"
+		else record "$id" "$g" WARN "needs-restarting -r: reboot needed"; fi
+	else
+		# Generic heuristic: is the running kernel's module tree still installed?
+		if [[ -d "/lib/modules/$(uname -r)" || -d "/usr/lib/modules/$(uname -r)" ]]; then
+			record "$id" "$g" PASS "running kernel's modules are installed; no reboot flag"
+		else
+			record "$id" "$g" WARN "modules for running kernel $(uname -r) are gone (kernel upgraded; reboot pending)"
+		fi
+	fi
+}
+
+# ------------------------------------------------------ userspace checks --
+check_fs() {
+	local g="userspace" id
+	# Block-device-backed filesystems mounted read-only (excluding images that
+	# are read-only by design). An ext4 "errors=remount-ro" event shows up here.
+	id="fs.readonly"
+	if ! skipped_id "$id"; then
+		local ro=""
+		# A read-only *bind* mount of a device that is also mounted rw
+		# elsewhere (snap, containers) is not a remount-ro event: ignore it.
+		ro=$(awk '$1 ~ /^\/dev\// && $3 !~ /^(squashfs|iso9660|udf|erofs|cramfs)$/ && $1 !~ /^\/dev\/loop/ {
+			isro=0; n=split($4,o,","); for(i=1;i<=n;i++) if(o[i]=="ro") isro=1
+			if (isro) ro[$1]=ro[$1] $2" ("$1","$3") "; else rw[$1]=1 }
+			END { for (d in ro) if (!(d in rw)) printf "%s", ro[d] }' "$PROC/mounts" 2>/dev/null || true)
+		if [[ -n "${ro// /}" ]]; then record "$id" "$g" WARN "block-backed filesystem(s) mounted read-only: $ro" "Intended (e.g. /boot/efi, verity root) or an errors=remount-ro event? Check the kernel log."
+		else record "$id" "$g" PASS "no block-backed filesystem is mounted read-only"; fi
+	fi
+	id="fs.errors"
+	if ! skipped_id "$id"; then
+		local f v det="" bad=0 n=0
+		for f in "$SYS"/fs/ext4/*/errors_count; do
+			n=$((n + 1)); v=$(cat -- "$f" 2>/dev/null) || continue
+			[[ "$v" =~ ^[0-9]+$ ]] && (( v > 0 )) && { bad=$((bad + v)); det+="ext4 $(basename "$(dirname "$f")"): errors_count=$v; "; }
+		done
+		for f in "$SYS"/fs/btrfs/*/devinfo/*/error_stats; do
+			n=$((n + 1))
+			v=$(awk '{s+=$2} END{print s+0}' "$f" 2>/dev/null || echo 0)
+			(( v > 0 )) && { bad=$((bad + v)); det+="btrfs ${f#"$SYS"/fs/btrfs/}: $v; "; }
+		done
+		if (( n == 0 )); then record "$id" "$g" SKIPPED "SKIPPED: no ext4/btrfs error counters in sysfs (other filesystems: use fsck -n / xfs_repair -n / zpool status offline)"
+		elif (( bad > 0 )); then record "$id" "$g" FAIL "filesystem error counters non-zero ($bad)" "$det"
+		else record "$id" "$g" PASS "ext4/btrfs error counters are zero ($n counters)"; fi
+	fi
+	id="fs.space"
+	if ! skipped_id "$id"; then
+		local over="" warn="" line pct mnt ipct
+		while read -r line; do
+			pct=$(awk '{print $5}' <<<"$line" | tr -d '%'); mnt=$(awk '{print $6}' <<<"$line")
+			[[ "$pct" =~ ^[0-9]+$ ]] || continue
+			if (( pct >= 95 )); then over+="$mnt=${pct}% "; elif (( pct >= 90 )); then warn+="$mnt=${pct}% "; fi
+		done < <(df -P -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | tail -n +2 || true)
+		while read -r line; do
+			ipct=$(awk '{print $5}' <<<"$line" | tr -d '%'); mnt=$(awk '{print $6}' <<<"$line")
+			[[ "$ipct" =~ ^[0-9]+$ ]] && (( ipct >= 90 )) && over+="$mnt=inodes:${ipct}% "
+		done < <(df -P -i -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | tail -n +2 || true)
+		if [[ -n "$over" ]]; then record "$id" "$g" FAIL "filesystems >= 95% full or >= 90% inodes: $over" "$warn"
+		elif [[ -n "$warn" ]]; then record "$id" "$g" WARN "filesystems >= 90% full: $warn"
+		else record "$id" "$g" PASS "all local filesystems < 90% space and inodes"; fi
+	fi
+	id="time.sync"
+	if ! skipped_id "$id"; then
+		local s=""
+		if have timedatectl && s=$(timedatectl show -p NTPSynchronized --value 2>/dev/null) && [[ -n "$s" ]]; then
+			local svc
+			svc=$(timedatectl show -p NTP --value 2>/dev/null || true)
+			if [[ "$s" == "yes" ]]; then record "$id" "$g" PASS "clock synchronized (timedatectl NTPSynchronized=yes, NTP service=${svc:-?})"
+			else record "$id" "$g" WARN "clock NOT synchronized (NTPSynchronized=$s, NTP service=${svc:-?})"; fi
+		elif have chronyc && s=$(chronyc -n tracking 2>/dev/null); then
+			if grep -q 'Leap status *: Normal' <<<"$s"; then record "$id" "$g" PASS "chrony tracking: leap status normal"
+			else record "$id" "$g" WARN "chrony not synchronized" "$(tr '\n' ';' <<<"$s")"; fi
+		else
+			record "$id" "$g" SKIPPED "SKIPPED: no timedatectl/chronyc to query clock synchronization"
+		fi
+	fi
+}
+
+check_audit_bridge() {
+	(( WITH_AUDIT )) || return 0
+	local id="audit.lks_audit" a="$SCRIPT_DIR/../audit/lks-audit" rc=0
+	if [[ ! -x "$a" ]]; then record "$id" audit SKIPPED "SKIPPED: scripts/audit/lks-audit not present (workstream G)"; return 0; fi
+	# shellcheck disable=SC2086  # word splitting of user-supplied args is intended
+	run_to 1800 "$a" ${LKS_AUDIT_ARGS:-} >"$TMPD/audit.out" 2>&1 || rc=$?
+	record "$id" audit INFO "lks-audit exited with status $rc (output: last lines in detail)" "$(tail -n 5 "$TMPD/audit.out" | tr '\n' ';')"
+}
+
+# ----------------------------------------------------------------- output --
+json_escape() {
+	local s=$1
+	s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/}
+	# strip remaining control characters
+	s=$(printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037')
+	printf '%s' "$s"
+}
+
+count_status() { local want=$1 c=0 s; for s in "${R_STATUS[@]}"; do [[ "$s" == "$want" ]] && c=$((c + 1)); done; echo "$c"; }
+
+final_code() {
+	local s code=$EX_OK
+	for s in "${R_STATUS[@]}"; do
+		[[ "$s" == "FAIL" ]] && { code=$EX_FAIL; break; }
+		[[ "$s" == "WARN" ]] && code=$EX_WARN
+	done
+	echo "$code"
+}
+
+emit_text() {
+	local c_pass="" c_warn="" c_fail="" c_skip="" c_info="" c_off=""
+	if [[ "$COLOR" == "always" || ( "$COLOR" == "auto" && -t 1 ) ]]; then
+		c_pass=$'\e[32m' c_warn=$'\e[33m' c_fail=$'\e[31m' c_skip=$'\e[90m' c_info=$'\e[36m' c_off=$'\e[0m'
+	fi
+	printf 'lks-sanity %s  subcommand=%s  distro=%s %s (%s)  pkg=%s  kernel=%s  euid=%s\n' \
+		"$LKS_SANITY_VERSION" "$SUBCOMMAND" "$DISTRO_ID" "$DISTRO_VERSION" "$DISTRO_FAMILY" "$PKG_MANAGER" "$(uname -r)" "${EUID:-?}"
+	local i col lastg=""
+	for i in "${!R_ID[@]}"; do
+		if [[ "${R_GROUP[$i]}" != "$lastg" ]]; then printf '\n[%s]\n' "${R_GROUP[$i]}"; lastg=${R_GROUP[$i]}; fi
+		case "${R_STATUS[$i]}" in
+			PASS) col=$c_pass ;; WARN) col=$c_warn ;; FAIL) col=$c_fail ;; SKIPPED) col=$c_skip ;; *) col=$c_info ;;
+		esac
+		printf '  %s%-7s%s %-26s %s\n' "$col" "${R_STATUS[$i]}" "$c_off" "${R_ID[$i]}" "${R_SUMMARY[$i]}"
+		if (( VERBOSE )) && [[ -n "${R_DETAIL[$i]}" ]]; then
+			tr ';' '\n' <<<"${R_DETAIL[$i]}" | sed '/^[[:space:]]*$/d; s/^[[:space:]]*/            | /'
+		fi
+	done
+	printf '\nSummary: PASS=%s WARN=%s FAIL=%s INFO=%s SKIPPED=%s  -> exit %s\n' \
+		"$(count_status PASS)" "$(count_status WARN)" "$(count_status FAIL)" "$(count_status INFO)" "$(count_status SKIPPED)" "$(final_code)"
+}
+
+emit_json() {
+	local i sep=""
+	printf '{"tool":"lks-sanity","version":"%s","subcommand":"%s",' "$LKS_SANITY_VERSION" "$(json_escape "$SUBCOMMAND")"
+	printf '"timestamp":"%s",' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	printf '"host":{"kernel":"%s","arch":"%s","distro_id":"%s","distro_version":"%s","family":"%s","pkg_manager":"%s","euid":%s,"klog_source":"%s"},' \
+		"$(json_escape "$(uname -r)")" "$(uname -m)" "$(json_escape "$DISTRO_ID")" "$(json_escape "$DISTRO_VERSION")" \
+		"$DISTRO_FAMILY" "$PKG_MANAGER" "${EUID:-0}" "$(json_escape "${KLOG_SOURCE:-not-used}")"
+	printf '"checks":['
+	for i in "${!R_ID[@]}"; do
+		printf '%s{"id":"%s","group":"%s","status":"%s","summary":"%s","detail":"%s"}' "$sep" \
+			"$(json_escape "${R_ID[$i]}")" "$(json_escape "${R_GROUP[$i]}")" "${R_STATUS[$i]}" \
+			"$(json_escape "${R_SUMMARY[$i]}")" "$(json_escape "${R_DETAIL[$i]}")"
+		sep=","
+	done
+	printf '],"summary":{"PASS":%s,"WARN":%s,"FAIL":%s,"INFO":%s,"SKIPPED":%s},"exit_code":%s}\n' \
+		"$(count_status PASS)" "$(count_status WARN)" "$(count_status FAIL)" "$(count_status INFO)" "$(count_status SKIPPED)" "$(final_code)"
+}
+
+# ------------------------------------------------------------------- main --
+run_kernel()    { check_kernel_version; check_taint; check_klog_triage; check_vulnerabilities; check_lockdown_lsm_modsig; check_oom_history; check_psi; check_sysctl_drift; }
+run_hardware()  { check_edac; check_aer; check_hwpoison; check_ras; check_thermal; check_smart; }
+run_services()  { check_systemd_state; }
+run_packages()  { check_packages; }
+run_userspace() { check_fs; }
+
+parse_args() {
+	while (( $# )); do
+		case "$1" in
+			-j|--json) FORMAT="json" ;;
+			-f|--format) [[ $# -ge 2 ]] || die_usage "--format needs an argument"; FORMAT=$2; shift
+				[[ "$FORMAT" == "text" || "$FORMAT" == "json" ]] || die_usage "unknown format: $FORMAT" ;;
+			--format=*) FORMAT=${1#*=}; [[ "$FORMAT" == "text" || "$FORMAT" == "json" ]] || die_usage "unknown format: $FORMAT" ;;
+			--no-color) COLOR="never" ;;
+			--color) COLOR="always" ;;
+			-v|--verbose) VERBOSE=1 ;;
+			-q|--quick) QUICK=1 ;;
+			--pkg-timeout) [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || die_usage "--pkg-timeout needs seconds"; PKG_TIMEOUT=$2; shift ;;
+			--baseline) [[ $# -ge 2 ]] || die_usage "--baseline needs a file"; BASELINE=$2; shift ;;
+			--skip) [[ $# -ge 2 ]] || die_usage "--skip needs ids"; SKIP_IDS=$2; shift ;;
+			--with-audit) WITH_AUDIT=1 ;;
+			-V|--version) echo "lks-sanity $LKS_SANITY_VERSION"; exit 0 ;;
+			-h|--help) usage; exit 0 ;;
+			decode-taint)
+				[[ $# -ge 2 ]] || die_usage "decode-taint needs a value"
+				[[ "$2" =~ ^[0-9]+$ ]] || die_usage "decode-taint: not a non-negative integer: $2"
+				local res letters worst lines
+				res=$(decode_taint "$2"); IFS='|' read -r letters worst lines <<<"$res"
+				printf 'value=%s flags=%s severity=%s\n' "$2" "${letters:-none}" "$worst"
+				[[ -n "$lines" ]] && tr ';' '\n' <<<"$lines" | sed '/^$/d; s/^/  /'
+				exit 0 ;;
+			kernel|hardware|services|packages|userspace|all)
+				[[ -z "$SUBCOMMAND" ]] || die_usage "only one subcommand allowed"
+				SUBCOMMAND=$1 ;;
+			-*) die_usage "unknown option: $1" ;;
+			*) die_usage "unknown subcommand: $1" ;;
+		esac
+		shift
+	done
+	[[ -n "$SUBCOMMAND" ]] || die_usage "missing subcommand"
+}
+
+main() {
+	parse_args "$@"
+	TMPD=$(mktemp -d "${TMPDIR:-/tmp}/lks-sanity.XXXXXX")
+	detect_distro
+	case "$SUBCOMMAND" in
+		kernel) run_kernel ;;
+		hardware) run_hardware ;;
+		services) run_services ;;
+		packages) run_packages ;;
+		userspace) run_userspace ;;
+		all) run_kernel; run_hardware; run_services; run_packages; run_userspace ;;
+	esac
+	check_audit_bridge
+	if [[ "$FORMAT" == "json" ]]; then emit_json; else emit_text; fi
+	trap - ERR
+	exit "$(final_code)"
+}
+
+main "$@"

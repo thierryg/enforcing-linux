@@ -1,0 +1,196 @@
+#!/usr/sbin/nft -f
+# =============================================================================
+# 02-server — Internet-facing web server (HTTP/HTTPS/QUIC + SSH), dual-stack
+# -----------------------------------------------------------------------------
+# Threat model: SYN floods and connection-exhaustion against 80/443, SSH
+# brute force, scanning, spoofed sources, and — after compromise of the web
+# application — reverse shells / exfiltration / crypto-mining pool traffic.
+# Hence: default-deny INPUT *and* OUTPUT (egress allowlist).
+#
+# Requires: nftables >= 0.9.3, kernel >= 5.3; validated nftables 1.0.2 / 6.8.
+# Companion sysctls (README.md): tcp_syncookies=1, tcp_timestamps=1,
+# net.netfilter.nf_conntrack_tcp_loose=0, rp_filter is superseded by fib.
+# =============================================================================
+
+flush ruleset
+
+# ---- Variables to adapt -----------------------------------------------------
+define PUBLIC_IF     = "wan0"
+define ADMIN4        = { 192.0.2.0/28 }          # bastion / VPN egress (RFC 5737 doc prefix)
+define ADMIN6        = { 2001:db8:a::/64 }        # (RFC 3849 doc prefix)
+define RESOLVERS4    = { 192.0.2.53 }             # recursive DNS servers
+define RESOLVERS6    = { 2001:db8:53::53 }
+define NTP4          = { 192.0.2.123 }
+define NTP6          = { 2001:db8:123::123 }
+define MIRRORS4      = { 198.51.100.0/24 }        # package mirrors / proxy
+define MIRRORS6      = { 2001:db8:cafe::/48 }
+define LOGHOST4      = { 192.0.2.14 }
+define WEB_PORTS     = { 80, 443 }
+define SSH_PORT      = 22
+
+table inet filter {
+
+    set synproxy_ports { type inet_service; elements = $WEB_PORTS; }
+
+    # Allow/deny sets that a control plane (fail2ban/CrowdSec bouncer) may
+    # populate at runtime: nft add element inet filter denylist4 { 203.0.113.9 timeout 1h }
+    set denylist4 { type ipv4_addr; flags interval, timeout; }
+    set denylist6 { type ipv6_addr; flags interval, timeout; }
+
+    # SSH brute-force: offenders exceeding the rate go to a 15 min penalty box.
+    set ssh_meter4   { type ipv4_addr; flags dynamic, timeout; timeout 1m;  size 65536; }
+    set ssh_meter6   { type ipv6_addr; flags dynamic, timeout; timeout 1m;  size 65536; }
+    set ssh_penalty4 { type ipv4_addr; flags dynamic, timeout; timeout 15m; size 65536; }
+    set ssh_penalty6 { type ipv6_addr; flags dynamic, timeout; timeout 15m; size 65536; }
+
+    # Concurrent connection caps per source (ct count elements are garbage-
+    # collected by conntrack, so no timeout flag).
+    set web_conn4 { type ipv4_addr; flags dynamic; size 65536; }
+    set web_conn6 { type ipv6_addr; flags dynamic; size 65536; }
+
+    # New-connection rate per source for the web ports.
+    set web_rate4 { type ipv4_addr; flags dynamic, timeout; timeout 30s; size 65536; }
+    set web_rate6 { type ipv6_addr; flags dynamic, timeout; timeout 30s; size 65536; }
+
+    # Bogon/martian sources that must never appear on the public interface
+    # (RFC 6890 special-purpose space; review for your upstream, e.g. CGNAT).
+    set bogons4 {
+        type ipv4_addr; flags interval;
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+                     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
+                     192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+    }
+    set bogons6 {
+        type ipv6_addr; flags interval;
+        elements = { ::/128, ::1/128, ::ffff:0:0/96, 100::/64,
+                     fc00::/7, fec0::/10, ff00::/8 }
+    }
+
+    # ---- RAW prerouting -------------------------------------------------------
+    chain pre_raw {
+        type filter hook prerouting priority raw; policy accept;
+
+        iifname $PUBLIC_IF ip  saddr @bogons4 counter drop
+        iifname $PUBLIC_IF ip6 saddr @bogons6 counter drop
+        ip  saddr @denylist4 counter drop
+        ip6 saddr @denylist6 counter drop
+
+        ip6 saddr :: meta l4proto ipv6-icmp accept   # DAD / MLDv2
+        fib saddr . iif oif missing counter drop     # strict RPF, v4 + v6
+
+        # Pure SYN to web ports skips conntrack -> SYNPROXY in input.
+        tcp dport @synproxy_ports tcp flags & (fin|syn|rst|ack) == syn notrack
+    }
+
+    # ---- INPUT ---------------------------------------------------------------
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif lo accept
+        ip  daddr 127.0.0.0/8 counter drop
+        ip6 daddr ::1 counter drop
+
+        # SYN flood: SYNPROXY answers with syncookies, only completed
+        # handshakes reach conntrack and the listening socket.
+        tcp dport @synproxy_ports ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        tcp flags & (fin|syn) == (fin|syn) counter drop
+        tcp flags & (syn|rst) == (syn|rst) counter drop
+        tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter drop
+
+        meta l4proto icmp      jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        # Web: the SYNPROXY-validated connection arrives here as ct state new.
+        tcp dport $WEB_PORTS ct state new jump web_in
+        # HTTP/3 (QUIC) — UDP, cannot be synproxied; rate limit instead.
+        udp dport 443 jump quic_in
+
+        # SSH from administration prefixes only.
+        ip  saddr $ADMIN4 tcp dport $SSH_PORT ct state new jump ssh_in
+        ip6 saddr $ADMIN6 tcp dport $SSH_PORT ct state new jump ssh_in
+
+        meta pkttype { broadcast, multicast } drop
+        limit rate 10/minute burst 20 packets log prefix "nft:srv:in:drop " level info
+        counter
+    }
+
+    chain web_in {
+        # Per-source concurrent connection cap.
+        add @web_conn4 { ip saddr ct count over 64 } counter reject with tcp reset
+        add @web_conn6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 64 } counter reject with tcp reset
+        # Per-source new-connection rate (IPv6 aggregated per /64).
+        update @web_rate4 { ip saddr limit rate over 50/second burst 100 packets } counter drop
+        update @web_rate6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second burst 100 packets } counter drop
+        accept
+    }
+
+    chain quic_in {
+        update @web_rate4 { ip saddr limit rate over 200/second burst 400 packets } counter drop
+        update @web_rate6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 200/second burst 400 packets } counter drop
+        accept
+    }
+
+    chain ssh_in {
+        ip  saddr @ssh_penalty4 counter drop
+        ip6 saddr @ssh_penalty6 counter drop
+        update @ssh_meter4 { ip saddr limit rate over 4/minute burst 4 packets } add @ssh_penalty4 { ip saddr } log prefix "nft:srv:ssh:penalty " level notice drop
+        update @ssh_meter6 { ip6 saddr limit rate over 4/minute burst 4 packets } add @ssh_penalty6 { ip6 saddr } log prefix "nft:srv:ssh:penalty " level notice drop
+        accept
+    }
+
+    chain icmp_in {
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+
+    chain icmpv6_in {                          # RFC 4890 §4.4
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, ind-neighbor-solicit, ind-neighbor-advert, 148, 149 } ip6 hoplimit 255 accept
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report, 151, 152, 153 } ip6 saddr fe80::/10 accept
+        icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    # ---- OUTPUT: egress allowlist -------------------------------------------
+    # A compromised PHP/Node process cannot open arbitrary outbound sessions.
+    chain output {
+        type filter hook output priority filter; policy drop;
+
+        oif lo accept
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        # SYNPROXY's own SYN-ACK/handshake packets are generated locally and
+        # untracked; let them out.
+        ct state untracked tcp sport @synproxy_ports accept
+
+        # Neighbor Discovery / MLD / errors we originate.
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld2-listener-report, mld-listener-report, mld-listener-done, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 5/second accept
+        icmpv6 type echo-request limit rate 5/second accept
+
+        # DHCPv6 / DHCPv4 client (remove on static hosts).
+        udp sport 546 udp dport 547 accept
+        udp sport 68 udp dport 67 accept
+
+        # Infrastructure dependencies only.
+        ip  daddr $RESOLVERS4 meta l4proto { tcp, udp } th dport 53 accept
+        ip6 daddr $RESOLVERS6 meta l4proto { tcp, udp } th dport 53 accept
+        ip  daddr $NTP4 udp dport 123 accept
+        ip6 daddr $NTP6 udp dport 123 accept
+        ip  daddr $MIRRORS4 tcp dport { 80, 443 } accept
+        ip6 daddr $MIRRORS6 tcp dport { 80, 443 } accept
+        ip  daddr $LOGHOST4 tcp dport 6514 accept      # syslog over TLS
+
+        limit rate 10/minute burst 20 packets log prefix "nft:srv:out:drop " level warn
+        counter reject with icmpx type admin-prohibited
+    }
+}

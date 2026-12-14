@@ -1,0 +1,49 @@
+# LKS reference architecture C -- Internet-facing production server: kernel command line
+# Every parameter is documented in Documentation/admin-guide/kernel-parameters.txt
+# (checked against Linux 6.12.121 and 7.4-rc6 trees). Lines starting with '#'
+# are comments; join the non-comment lines with spaces to build the command line.
+#
+# Debian/Ubuntu (GRUB):   /etc/default/grub -> GRUB_CMDLINE_LINUX="..." ; update-grub
+# RHEL/Fedora (BLS):      grubby --update-kernel=ALL --args="..."
+# Cloud images:           same files, baked into the image (see 23.C section 13)
+# [LAB ONLY] test on a VM with serial-console access first.
+
+# Major LSM: AppArmor on Debian/Ubuntu/SLES 15; replace with selinux on RHEL/Fedora/SLES 16.
+lsm=landlock,lockdown,yama,apparmor,bpf
+
+# Lockdown integrity: root cannot modify the running kernel. "confidentiality"
+# would also block bpf_probe_read_kernel, kprobes and perf on kernel memory, which
+# breaks most eBPF-based runtime detection (Falco, Tetragon, EDR agents).
+lockdown=integrity
+module.sig_enforce=1
+
+# Memory hardening (init_on_free costs a few percent on allocation-heavy workloads;
+# measure under production load before rollout, never drop init_on_alloc).
+init_on_alloc=1
+init_on_free=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=1
+
+# Reduce kernel entry points and debug interfaces.
+vsyscall=none
+debugfs=off
+proc_mem.force_override=never
+# x86_64 only: no 32-bit syscall ABI.
+ia32_emulation=0
+
+# Panic (and let the watchdog/LB recover) instead of continuing after an oops.
+oops=panic
+panic=10
+
+# DMA isolation (virtual NICs and passthrough devices).
+iommu.strict=1
+iommu.passthrough=0
+
+# Audit from early boot.
+audit=1
+audit_backlog_limit=16384
+
+# CPU mitigations stay at the default (mitigations=auto). On multi-tenant cloud
+# hosts the hypervisor handles cross-VM isolation; inside the guest keep the
+# defaults. Never set mitigations=off on an Internet-facing host.

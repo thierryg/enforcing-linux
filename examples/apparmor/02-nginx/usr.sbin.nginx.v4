@@ -1,0 +1,54 @@
+# AppArmor 4.x variant: fine-grained inet mediation (ip=/port= conditionals).
+# Requires: apparmor userspace >= 4.0 AND a kernel exposing fine-grained inet
+# mediation in /sys/kernel/security/apparmor/features (not present in mainline
+# 7.3 [VERIFY: check features/network_v9 or distribution kernel]).
+# On kernels without the feature the parser downgrades/drops conditionals
+# per the policy/kernel ABI intersection (apparmor.d(5) "Feature ABI").
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile nginx-v4 /usr/sbin/nginx flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+
+  capability net_bind_service,
+  capability setuid,
+  capability setgid,
+  capability dac_override,
+  capability chown,
+
+  # listen only on 80/443 (any local address)
+  network (create, bind, listen, accept, getattr, setattr, getopt, setopt, shutdown) inet stream port=80,
+  network (create, bind, listen, accept, getattr, setattr, getopt, setopt, shutdown) inet stream port=443,
+  network (create, bind, listen, accept, getattr, setattr, getopt, setopt, shutdown) inet6 stream port=80,
+  network (create, bind, listen, accept, getattr, setattr, getopt, setopt, shutdown) inet6 stream port=443,
+  # data on accepted connections
+  network (send, receive) inet stream,
+  network (send, receive) inet6 stream,
+  # the only outbound connection: the local upstream
+  # (local-only accesses such as create/bind cannot carry a peer= conditional)
+  network (create, getattr, setattr, getopt, setopt, shutdown) inet stream,
+  network (connect, send, receive) inet stream peer=(ip=127.0.0.1 port=8080),
+  # DNS resolver only
+  network (create, getattr, setopt, getopt) inet dgram,
+  network (connect, send, receive) inet dgram peer=(port=53),
+
+  # user namespaces are never needed by a web server
+  deny userns,
+
+  /usr/sbin/nginx mr,
+  /usr/lib/nginx/modules/*.so mr,
+  /etc/nginx/** r,
+  /etc/ssl/private/*.key r,
+  /var/www/** r,
+  /var/log/nginx/*.log w,
+  /var/lib/nginx/** rwk,
+  /run/nginx.pid rw,
+  deny /{usr/,}bin/** x,
+
+  include if exists <local/usr.sbin.nginx>
+}

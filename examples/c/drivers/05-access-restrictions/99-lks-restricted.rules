@@ -1,0 +1,6 @@
+# udev rule for lab example 05 (lks_restricted).
+# Install: cp 99-lks-restricted.rules /etc/udev/rules.d/   [LAB ONLY] [ROOT REQUIRED]
+# KERNEL matches the kernel device name (the misc name), not the /dev path
+# chosen by .nodename. MODE re-asserts the kernel default; GROUP grants
+# access to members of "lksusers" only (create it with: groupadd -r lksusers).
+SUBSYSTEM=="misc", KERNEL=="lks_restricted", OWNER="root", GROUP="lksusers", MODE="0660"

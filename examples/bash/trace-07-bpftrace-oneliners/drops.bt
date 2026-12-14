@@ -1,0 +1,19 @@
+#!/usr/bin/env bpftrace
+/*
+ * drops.bt — kfree_skb drop reasons (kernel >= 5.17) and drop locations.
+ * Translate reason numbers with:  bpftool btf dump file /sys/kernel/btf/vmlinux | grep -A120 'enum skb_drop_reason {'
+ */
+tracepoint:skb:kfree_skb
+{
+	@reason[args->reason] = count();
+	@where[ksym(args->location)] = count();
+}
+
+interval:s:5
+{
+	time("%H:%M:%S\n");
+	print(@reason);
+	print(@where, 10);
+	clear(@reason);
+	clear(@where);
+}

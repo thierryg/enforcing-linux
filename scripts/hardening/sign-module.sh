@@ -211,7 +211,7 @@ check_inputs() {
 	[[ -r "$CERT" ]] || die "certificate not readable: $CERT"
 	case "$HASH" in
 		sha256|sha384|sha512|sha3-256|sha3-384|sha3-512) ;;
-		sha1|sha224) die "refusing weak or deprecated digest $HASH (SHA-1 module signing was removed in 6.11 [VERIFY])" ;;
+		sha1|sha224) die "refusing weak or deprecated digest $HASH (SHA-1 module signing is deprecated; removed from Kconfig and sign-file in 7.0)" ;;
 		*) die "unsupported digest: $HASH" ;;
 	esac
 	(( IN_PLACE == 0 || ${#OUTPUT} == 0 )) || usage_die "--in-place and --output are mutually exclusive"

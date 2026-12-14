@@ -1,0 +1,55 @@
+#cloud-config
+# labs/common/vm/cloud-init/user-data.tmpl
+#
+# Rendered by create-vm.sh into <vm-dir>/user-data. Two placeholders, written
+# between at-signs in the YAML below (never repeat them in a comment: the
+# renderer substitutes every occurrence):
+#   HOSTNAME              the VM name
+#   SSH_AUTHORIZED_KEYS   replaced by one "      - <key>" line per public key
+#
+# Security model:
+#   * one unprivileged login user, "lab", key-only SSH (no password at all);
+#   * passwordless sudo for "lab" exists ONLY inside this disposable guest, so that
+#     lab scripts can change kernel state there without touching the host;
+#   * root login and password authentication are disabled;
+#   * the marker file /etc/lks-lab-vm lets lab scripts and humans recognize a lab guest
+#     (lib.sh itself relies on systemd-detect-virt, not on this marker).
+
+hostname: @HOSTNAME@
+fqdn: @HOSTNAME@.lab.invalid
+manage_etc_hosts: true
+
+users:
+  - name: lab
+    gecos: LKS lab user
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+@SSH_AUTHORIZED_KEYS@
+
+disable_root: true
+ssh_pwauth: false
+
+# Do not upgrade on first boot: labs must start from the published image, and
+# a full upgrade on TCG can take a very long time. Run upgrades explicitly.
+package_update: false
+package_upgrade: false
+
+write_files:
+  - path: /etc/lks-lab-vm
+    permissions: "0644"
+    owner: root:root
+    content: |
+      This machine is a disposable Linux Kernel Security lab VM.
+      It was created by labs/common/vm/create-vm.sh. Never reuse it for production.
+  - path: /etc/ssh/sshd_config.d/10-lks-lab.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      # Written by cloud-init (LKS lab). Key-only login, no root login.
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+
+final_message: "LKS lab VM @HOSTNAME@ is ready after $UPTIME seconds"

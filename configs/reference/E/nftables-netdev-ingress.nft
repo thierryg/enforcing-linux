@@ -1,0 +1,54 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture E -- optional netdev ingress table and flowtable
+#
+# netdev "ingress" chains and flowtables bind to a device that MUST exist when the
+# file is loaded (nft reports "No such file or directory" otherwise). Load this file
+# after the interfaces are up, for example from the nftables-netdev.service unit in
+# systemd/system/, not from the main ruleset.
+# Validate without root, using dummy devices in a throw-away namespace:
+#   unshare -rn sh -c 'for i in wan0 lan0 dmz0; do ip link add $i type dummy; done;
+#                      nft -c -f nftables.nft && nft -c -f nftables-netdev-ingress.nft'
+
+# Idempotent reload: create (no-op if present), delete, then define afresh.
+table netdev lks_wan_ingress
+delete table netdev lks_wan_ingress
+table inet lks_ft_example
+delete table inet lks_ft_example
+
+table netdev lks_wan_ingress {
+	set bogons_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+			     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
+			     192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+	}
+
+	set bogons_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::1/128, ::ffff:0:0/96, 100::/64, fc00::/7, fec0::/10, ff00::/8 }
+	}
+
+	# Runs in the driver receive path before any IP processing or conntrack:
+	# the cheapest place to discard spoofed Internet traffic.
+	chain ingress {
+		type filter hook ingress device "wan0" priority -500; policy accept;
+		ip saddr @bogons_v4 counter drop
+		ip6 saddr @bogons_v6 counter drop
+	}
+}
+
+# Software fast path: established TCP/UDP flows skip the forward chain once offloaded.
+# Activate by uncommenting "flow add @ft" in the forward chain of the main ruleset
+# and moving this flowtable into table inet lks_gw.
+table inet lks_ft_example {
+	flowtable ft {
+		hook ingress priority filter
+		devices = { wan0, lan0, dmz0 }
+	}
+	chain forward {
+		type filter hook forward priority filter - 10; policy accept;
+		meta l4proto { tcp, udp } flow add @ft
+	}
+}

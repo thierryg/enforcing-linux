@@ -1,0 +1,8 @@
+# 40-audit-exec.policy  (AUDIT: logs file hashes to the audit subsystem, never blocks)
+# Emits an INTEGRITY_RULE audit record (type=1805) with the file hash on every execution,
+# once per file version. Useful for SIEM pipelines that do not consume the IMA list.
+# Use: cat 00-pseudo-fs-exclusions.policy 40-audit-exec.policy
+audit func=BPRM_CHECK mask=MAY_EXEC
+audit func=MMAP_CHECK mask=MAY_EXEC
+# Skip hashing of large, frequently rewritten data (example): files owned by a DB user.
+# dont_audit fowner=<postgres uid>

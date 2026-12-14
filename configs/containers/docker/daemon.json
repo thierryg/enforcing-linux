@@ -1,0 +1,32 @@
+{
+  "icc": false,
+  "ip": "127.0.0.1",
+  "userland-proxy": false,
+  "no-new-privileges": true,
+  "live-restore": true,
+  "userns-remap": "default",
+  "default-cgroupns-mode": "private",
+  "default-ipc-mode": "private",
+  "init": true,
+  "log-driver": "journald",
+  "log-opts": {
+    "tag": "{{.Name}}/{{.ID}}"
+  },
+  "default-ulimits": {
+    "nofile": {
+      "Name": "nofile",
+      "Hard": 65536,
+      "Soft": 32768
+    }
+  },
+  "default-address-pools": [
+    {
+      "base": "172.30.0.0/16",
+      "size": 24
+    }
+  ],
+  "features": {
+    "buildkit": true
+  },
+  "experimental": false
+}

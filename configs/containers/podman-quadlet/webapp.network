@@ -1,0 +1,5 @@
+# webapp.network - Quadlet network unit -> systemd service webapp-network.service
+[Network]
+NetworkName=webapp
+Internal=false
+# Set Internal=true for back-end networks that must have no external route.

@@ -1,0 +1,28 @@
+# Kernel command line — Reference architecture F (container host)
+# Lines starting with '#' are comments; join the non-comment tokens with spaces.
+# Debian/Ubuntu: GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub
+# RHEL/Fedora:   grubby --update-kernel=ALL --args="..."
+# Fedora CoreOS: rpm-ostree kargs --append=...
+# systemd-boot / UKI: /etc/kernel/cmdline, then rebuild the UKI
+#
+# Major LSM: choose ONE line.
+lsm=landlock,lockdown,yama,selinux,bpf
+# lsm=landlock,lockdown,yama,apparmor,bpf
+#   (IMA/EVM are LSM_ORDER_LAST since 6.9 and need no entry; on <=6.8 add "integrity")
+lockdown=integrity
+#   Blocks /dev/mem, unsigned modules, unsigned kexec, etc.
+module.sig_enforce=1
+init_on_alloc=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=on
+#   Heap/stack exploitation hardening; a few percent cost.
+vsyscall=none
+#   x86_64 only; breaks pre-2.14 glibc images.
+debugfs=off
+cgroup_no_v1=all
+#   No cgroup v1 controllers (release_agent escapes, v1 fallbacks).
+mitigations=auto,nosmt
+#   Disables SMT on affected CPUs: tenants may share a core. Expensive.
+audit=1
+audit_backlog_limit=8192

@@ -1,0 +1,8 @@
+Name: Remember previous passwords (pam_pwhistory)
+Default: no
+Priority: 512
+Password-Type: Primary
+Password:
+	requisite	pam_pwhistory.so use_authtok
+Password-Initial:
+	requisite	pam_pwhistory.so use_authtok

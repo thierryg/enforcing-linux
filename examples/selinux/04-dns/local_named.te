@@ -1,0 +1,35 @@
+policy_module(local_named, 1.0.0)
+
+########################################
+#
+# Purpose: an authoritative BIND 9 server (named_t) with
+#   * primary zones under /srv/named/zones, read-only for named_t
+#     (named_zone_t), so a compromised named cannot rewrite them;
+#   * dynamically updated (DDNS/DNSSEC inline-signed) zones under
+#     /srv/named/dynamic (named_cache_t, writable by design);
+#   * TSIG keys in a dedicated type, readable by named_t only, instead
+#     of the broadly readable named_conf_t.
+#
+# Keep the named_write_master_zones boolean OFF: it makes every
+# named_zone_t file writable. Writable zones belong in named_cache_t.
+#
+
+########################################
+#
+# Declarations
+#
+
+gen_require(`
+	type named_t;
+')
+
+type named_tsig_key_t;
+files_type(named_tsig_key_t)
+
+########################################
+#
+# named_t access to TSIG keys
+#
+
+allow named_t named_tsig_key_t:dir list_dir_perms;
+allow named_t named_tsig_key_t:file read_file_perms;

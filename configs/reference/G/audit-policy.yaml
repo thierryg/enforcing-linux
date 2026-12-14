@@ -1,0 +1,61 @@
+# Kubernetes API server audit policy — Reference architecture G
+# kube-apiserver --audit-policy-file=/etc/kubernetes/audit-policy.yaml \
+#   --audit-log-path=/var/log/kubernetes/audit.log --audit-log-maxage=30 \
+#   --audit-log-maxbackup=10 --audit-log-maxsize=200
+# Rules are evaluated in order; the first match sets the level.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - "RequestReceived"
+rules:
+  # High-volume, low-value system traffic
+  - level: None
+    users: ["system:kube-proxy"]
+    verbs: ["watch"]
+    resources:
+      - group: ""
+        resources: ["endpoints", "services", "services/status"]
+  - level: None
+    resources:
+      - group: "discovery.k8s.io"
+        resources: ["endpointslices"]
+    verbs: ["watch", "list", "get"]
+  - level: None
+    nonResourceURLs:
+      - "/healthz*"
+      - "/livez*"
+      - "/readyz*"
+      - "/version"
+  - level: None
+    resources:
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+  # Never log secret material: metadata only
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps", "serviceaccounts/token"]
+      - group: "authentication.k8s.io"
+        resources: ["tokenreviews"]
+  # Interactive access to pods and nodes: full bodies
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources: ["pods/exec", "pods/attach", "pods/portforward", "pods/ephemeralcontainers", "nodes/proxy"]
+  # RBAC and admission configuration changes
+  - level: RequestResponse
+    resources:
+      - group: "rbac.authorization.k8s.io"
+      - group: "admissionregistration.k8s.io"
+  # Node objects and certificate signing (node identity)
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources: ["nodes", "nodes/status"]
+      - group: "certificates.k8s.io"
+    verbs: ["create", "update", "patch", "delete"]
+  # All other writes
+  - level: Request
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+  # Everything else
+  - level: Metadata

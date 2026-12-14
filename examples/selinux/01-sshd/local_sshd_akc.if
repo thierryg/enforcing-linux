@@ -1,0 +1,42 @@
+## <summary>Confined OpenSSH AuthorizedKeysCommand helper.</summary>
+
+########################################
+## <summary>
+##	Create, read, write and delete entries in the
+##	AuthorizedKeysCommand key cache (for the job that syncs keys).
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`sshd_akc_manage_cache',`
+	gen_require(`
+		type sshd_akc_cache_t;
+	')
+
+	files_search_var_lib($1)
+	manage_dirs_pattern($1, sshd_akc_cache_t, sshd_akc_cache_t)
+	manage_files_pattern($1, sshd_akc_cache_t, sshd_akc_cache_t)
+')
+
+########################################
+## <summary>
+##	Read the AuthorizedKeysCommand key cache.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`sshd_akc_read_cache',`
+	gen_require(`
+		type sshd_akc_cache_t;
+	')
+
+	files_search_var_lib($1)
+	list_dirs_pattern($1, sshd_akc_cache_t, sshd_akc_cache_t)
+	read_files_pattern($1, sshd_akc_cache_t, sshd_akc_cache_t)
+')

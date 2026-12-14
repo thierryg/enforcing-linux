@@ -1,0 +1,16 @@
+#!/usr/bin/env bpftrace
+/*
+ * Lab 12 - the same execve tracer as execsnoop.bpf.c, in bpftrace.
+ * Run: sudo bpftrace src/execsnoop.bt
+ * bpftrace >= 0.19 field syntax (args.x); older releases use args->x.
+ */
+BEGIN
+{
+	printf("%-8s %-8s %-6s %-16s %s\n", "PID", "PPID", "UID", "COMM", "FILENAME");
+}
+
+tracepoint:sched:sched_process_exec
+{
+	printf("%-8d %-8d %-6d %-16s %s\n", pid, curtask->real_parent->tgid,
+	       uid, comm, str(args.filename));
+}

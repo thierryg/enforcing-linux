@@ -1,0 +1,36 @@
+# container-workload.service - the systemd analogue of ../oci/container-baseline.json
+# for running a "container-like" workload as a plain service (no OCI runtime).
+# For real containers, pass the OCI JSON to the runtime instead
+# (docker/podman --security-opt seccomp=..., Kubernetes seccompProfile).
+[Unit]
+Description=Generic workload with a container-baseline syscall policy
+
+[Service]
+ExecStart=/usr/local/bin/workload
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+SystemCallFilter=~@clock @cpu-emulation @debug @keyring @module @mount @obsolete @privileged @raw-io @reboot @swap
+SystemCallFilter=~userfaultfd kcmp name_to_handle_at
+# no io_uring: the operations it performs are invisible to seccomp. On systemd
+# 249 io_uring_* are part of @aio, hence of @system-service: deny explicitly.
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible

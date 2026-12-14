@@ -1,0 +1,72 @@
+#!/usr/bin/env bpftrace
+/*
+ * lsm_policy_prototype.bt - observe what the BPF LSM policy engine would
+ * match, before writing any enforcement code. MONITORING ONLY: kprobes
+ * cannot return a verdict, so nothing here blocks anything.
+ *
+ * [UNVERIFIED: not executed] bpftrace is not installed on the lab host.
+ * Written against bpftrace >= 0.16 with kernel BTF (struct casts resolve
+ * from /sys/kernel/btf/vmlinux). [LAB ONLY] [ROOT REQUIRED: kprobes need
+ * CAP_BPF + CAP_PERFMON (and CAP_SYS_ADMIN on older kernels)].
+ *
+ * The probed functions are the LSM dispatchers in security/security.c
+ * (security_bprm_check, security_file_open, security_socket_connect,
+ * security_task_kill); they exist in 6.8 and 6.12. They may be inlined
+ * or renamed on other kernels: check with
+ *   grep -w security_file_open /proc/kallsyms
+ *
+ * Usage:   bpftrace lsm_policy_prototype.bt
+ */
+
+BEGIN
+{
+	printf("tracing exec/open/connect/kill decisions points... Ctrl-C\n");
+}
+
+/* Every execve pass (one per binfmt level: scripts hit it twice). */
+kprobe:security_bprm_check
+{
+	$bprm = (struct linux_binprm *)arg0;
+	$ino = $bprm->file->f_inode->i_ino;
+	$dev = $bprm->file->f_inode->i_sb->s_dev;
+	printf("exec    pid=%d comm=%s dev=%d:%d ino=%lu cgroup=%lu\n",
+	       pid, comm, $dev >> 20, $dev & 0xfffff, $ino, cgroup);
+}
+
+/* file_open is very hot: restrict to one inode while prototyping. Set
+ * the inode number with: bpftrace -e ... or edit the literal below.
+ */
+kprobe:security_file_open
+/((struct file *)arg0)->f_inode->i_ino == 0/
+{
+	$f = (struct file *)arg0;
+	printf("open    pid=%d comm=%s ino=%lu\n", pid, comm,
+	       $f->f_inode->i_ino);
+}
+
+kprobe:security_socket_connect
+{
+	$sa = (struct sockaddr *)arg1;
+	if ($sa->sa_family == 2) {
+		$sin = (struct sockaddr_in *)arg1;
+		$p = $sin->sin_port;
+		printf("connect pid=%d comm=%s daddr=%s dport=%d\n", pid, comm,
+		       ntop(2, $sin->sin_addr.s_addr),
+		       (($p & 0xff) << 8) | ($p >> 8));
+	}
+	if ($sa->sa_family == 10) {
+		$sin6 = (struct sockaddr_in6 *)arg1;
+		$p6 = $sin6->sin6_port;
+		printf("connect pid=%d comm=%s daddr6=%s dport=%d\n", pid, comm,
+		       ntop(10, $sin6->sin6_addr.in6_u.u6_addr8),
+		       (($p6 & 0xff) << 8) | ($p6 >> 8));
+	}
+}
+
+kprobe:security_task_kill
+/arg2 != 0/
+{
+	$t = (struct task_struct *)arg0;
+	printf("kill    pid=%d comm=%s -> tgid=%d sig=%d\n", pid, comm,
+	       $t->tgid, arg2);
+}

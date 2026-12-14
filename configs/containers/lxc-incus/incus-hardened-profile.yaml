@@ -1,0 +1,36 @@
+# incus-hardened-profile.yaml - Incus (and LXD, same keys) profile for an
+# unprivileged system container. Apply:
+#   incus profile create hardened && incus profile edit hardened < incus-hardened-profile.yaml
+#   incus launch images:debian/13 web1 --profile default --profile hardened
+# Keys: https://linuxcontainers.org/incus/docs/main/reference/instance_options/
+config:
+  # Unprivileged (default) - container root maps to a host subordinate UID.
+  security.privileged: "false"
+  # A distinct idmap range per container: an escapee from one container is a
+  # different host UID than the root of every other container.
+  security.idmap.isolated: "true"
+  # No nested containers (they would need extra mounts and syscalls).
+  security.nesting: "false"
+  # Do not expose the /dev/incus guest API unless needed (LXD key: security.devlxd).
+  security.guestapi: "false"
+  # Resource limits (cgroup v2 memory.max, pids.max, cpu.max).
+  limits.memory: 1GiB
+  limits.memory.swap: "false"
+  limits.processes: "512"
+  limits.cpu: "2"
+  # Boot only when asked.
+  boot.autostart: "false"
+description: Hardened unprivileged system container
+devices:
+  root:
+    path: /
+    pool: default
+    type: disk
+    size: 10GiB
+  eth0:
+    name: eth0
+    network: incusbr0
+    type: nic
+    security.mac_filtering: "true"
+    security.ipv4_filtering: "true"
+    security.ipv6_filtering: "true"

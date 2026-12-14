@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT
+# example-daemon.service - template for a custom network daemon with the
+# strictest sandbox systemd offers. The stand-in workload is Python's
+# http.server serving a state directory on 127.0.0.1:8080, so the unit can be
+# started as-is on any host with python3 (>= 3.7 for --directory).
+#
+# Every directive is explained in docs/16-userspace-hardening/16.3-systemd-security.md.
+# Minimum systemd for the full set: 250 (RestrictFileSystems=). With 247-249
+# the unknown directives are logged ("Unknown key name") and ignored; check
+# with `systemd-analyze verify`.
+# Measured (systemd 257): systemd-analyze security example-daemon.service -> 1.1 OK
+# (0.9 SAFE with PrivateUsers=yes and ProtectProc=default).
+# Do not share StateDirectory= between several DynamicUser= units: the UID
+# differs per unit and ownership can end up stale (EACCES).
+#
+# Install: cp example-daemon.service /etc/systemd/system/
+#          systemctl daemon-reload && systemctl start example-daemon
+#          curl -s http://127.0.0.1:8080/ | head
+# Remove:  systemctl disable --now example-daemon && rm /etc/systemd/system/example-daemon.service
+
+[Unit]
+Description=Example custom daemon (maximally sandboxed)
+Documentation=man:systemd.exec(5) man:systemd.resource-control(5)
+After=network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -m http.server --bind 127.0.0.1 --directory ${STATE_DIRECTORY} 8080
+Restart=on-failure
+RestartSec=2s
+
+# --- identity -------------------------------------------------------------
+# A transient UID/GID allocated at start and released at stop. Implies
+# ProtectSystem=strict, ProtectHome=read-only, PrivateTmp=yes,
+# RemoveIPC=yes, NoNewPrivileges=yes, RestrictSUIDSGID=yes.
+DynamicUser=yes
+StateDirectory=example-daemon
+StateDirectoryMode=0750
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+SecureBits=noroot-locked
+# Secrets: delivered read-only under $CREDENTIALS_DIRECTORY, never in env.
+#LoadCredential=api-token:/etc/example-daemon/api-token
+
+# --- filesystem -----------------------------------------------------------
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+NoExecPaths=/
+ExecPaths=/usr/bin/python3 /usr/lib -/lib -/usr/lib64 -/lib64
+InaccessiblePaths=-/etc/ssh -/etc/shadow -/etc/gshadow -/var/lib/docker -/run/docker.sock
+TemporaryFileSystem=/var:ro
+BindReadOnlyPaths=-/var/lib/example-daemon-ro
+# Only these filesystem types may be accessed at all (BPF LSM, systemd >= 250,
+# kernel with CONFIG_BPF_LSM and "bpf" in the active LSM list).
+# Include the type of every filesystem the service touches, including the root
+# filesystem (e.g. overlay in containers, squashfs/erofs on image-based OSes).
+RestrictFileSystems=ext4 xfs btrfs tmpfs proc sysfs devtmpfs
+
+# --- kernel and process isolation -----------------------------------------
+# PrivateUsers=yes would add a user namespace (UID 0 and the service UID
+# mapped, everything else "nobody"). In our test (systemd 257 as PID 1 in a
+# Docker container on Linux 6.8) PrivateUsers=yes combined with ANY
+# ProtectProc= value other than "default" failed with 217/USER ("Failed to set
+# up user namespacing: No such file or directory"). [VERIFY: reproduce on a
+# bare-metal/VM systemd >= 257.] Choose one; this template keeps ProtectProc.
+#PrivateUsers=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+
+# --- system calls ---------------------------------------------------------
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap @module @clock
+SystemCallErrorNumber=EPERM
+# Log (not block) the calls that are still allowed but unusual:
+#SystemCallLog=@privileged
+
+# --- network --------------------------------------------------------------
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+SocketBindAllow=tcp:8080
+SocketBindDeny=any
+#RestrictNetworkInterfaces=lo
+
+# --- resources ------------------------------------------------------------
+TasksMax=32
+MemoryMax=256M
+CPUQuota=50%
+LimitNOFILE=1024
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

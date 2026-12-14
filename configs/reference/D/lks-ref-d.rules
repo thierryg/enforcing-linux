@@ -1,0 +1,112 @@
+## /etc/audit/rules.d/lks-ref-d.rules
+## LKS reference architecture D -- high-security infrastructure server
+## Modeled on the DISA STIG and the OSPP v4.2 sample rules shipped with the audit
+## package (Debian: /usr/share/doc/auditd/examples/audit-rules/30-ospp-v42-*.rules;
+## RHEL: /usr/share/audit-rules/ [VERIFY: RHEL 10 path]), reduced to
+## syscalls that exist on both x86_64 and aarch64 (checked with ausyscall), so the
+## -F arch=b64 rules load on both architectures.
+## Syntax: auditctl(8), audit.rules(7). Loaded by augenrules(8).
+## Pitfalls: auditctl -R stops at the first failing rule; a -w watch fails if the
+## PARENT directory of the path does not exist, so only watch paths whose parent
+## exists on every target distribution.
+## [LAB ONLY] Install: cp lks-ref-d.rules /etc/audit/rules.d/ && augenrules --load
+
+-D
+-b 16384
+## Failure mode 2 = kernel panic when audit records cannot be delivered or the
+## backlog overflows. This is the "fail closed" choice for a CA or vault: no
+## unaudited operation is possible. It requires disk-space monitoring and
+## auditd.conf disk_full_action = halt (or single). Use -f 1 if availability wins.
+-f 2
+--backlog_wait_time 60000
+
+-a always,exclude -F msgtype=CWD
+
+## --- Audit subsystem self-protection ---------------------------------------
+-w /etc/audit/ -p wa -k audit_config
+-w /etc/libaudit.conf -p wa -k audit_config
+-w /usr/sbin/auditctl -p x -k audit_tools
+-w /usr/sbin/auditd -p x -k audit_tools
+-w /usr/sbin/augenrules -p x -k audit_tools
+
+## --- Identity, authentication, sessions ------------------------------------
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/security/opasswd -p wa -k identity
+-w /etc/pam.d/ -p wa -k pam
+-w /etc/security/ -p wa -k pam
+-w /etc/ssh/ -p wa -k sshd
+-w /var/run/faillock/ -p wa -k logins
+-w /var/log/wtmp -p wa -k session
+-w /var/log/btmp -p wa -k session
+
+## --- Privilege configuration and use ---------------------------------------
+-w /etc/sudoers -p wa -k scope
+-w /etc/sudoers.d/ -p wa -k scope
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F arch=b64 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k root_cmd
+## Every command executed by an interactive (logged-in) user, privileged or not
+-a always,exit -F arch=b64 -S execve,execveat -F auid>=1000 -F auid!=unset -k user_exec
+-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -F auid>=1000 -F auid!=unset -k setid
+
+## --- MAC, integrity and crypto policy ------------------------------------------
+-w /etc/selinux/ -p wa -k mac_policy
+-w /usr/share/selinux/ -p wa -k mac_policy
+-w /etc/apparmor.d/ -p wa -k mac_policy
+-w /etc/ima/ -p wa -k ima_policy
+-w /etc/crypto-policies/ -p wa -k crypto_policy
+-w /etc/aide/ -p wa -k aide
+-w /etc/aide.conf -p wa -k aide
+
+## --- Boot chain, kernel and modules --------------------------------------------
+-w /boot/ -p wa -k boot
+-w /etc/default/grub -p wa -k boot
+-w /etc/kernel/ -p wa -k boot
+-w /etc/modprobe.d/ -p wa -k modules
+-w /etc/sysctl.conf -p wa -k sysctl
+-w /etc/sysctl.d/ -p wa -k sysctl
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+-a always,exit -F arch=b64 -S bpf -k bpf
+-a always,exit -F arch=b64 -S perf_event_open -k perf
+-a always,exit -F arch=b64 -S ptrace -k ptrace
+-a always,exit -F arch=b64 -S io_uring_setup -k io_uring
+-a always,exit -F arch=b64 -S unshare,setns -F auid>=1000 -F auid!=unset -k namespaces
+
+## --- Mounts, time, host identity ---------------------------------------------
+-a always,exit -F arch=b64 -S mount,umount2,pivot_root -k mounts
+-a always,exit -F arch=b64 -S swapon,swapoff -k swap
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time_change
+-w /etc/localtime -p wa -k time_change
+-w /etc/chrony.conf -p wa -k time_change
+-w /etc/chrony/ -p wa -k time_change
+-a always,exit -F arch=b64 -S sethostname,setdomainname -k system_locale
+-w /etc/hosts -p wa -k system_locale
+-w /etc/hostname -p wa -k system_locale
+-w /etc/nftables.conf -p wa -k firewall
+-w /etc/sysconfig/ -p wa -k sysconfig
+
+## --- Discretionary access control changes by users ------------------------------
+-a always,exit -F arch=b64 -S fchmod,fchmodat -F auid>=1000 -F auid!=unset -k perm_mod
+-a always,exit -F arch=b64 -S fchown,fchownat -F auid>=1000 -F auid!=unset -k perm_mod
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod
+
+## --- Unauthorized access attempts ------------------------------------------------
+-a always,exit -F arch=b64 -S openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset -k access
+-a always,exit -F arch=b64 -S openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset -k access
+
+## --- Deletion by users ------------------------------------------------------------
+-a always,exit -F arch=b64 -S unlinkat,renameat,renameat2 -F auid>=1000 -F auid!=unset -k delete
+
+## --- Protected service data (adapt the path) --------------------------------------
+## Read access to private keys and vault storage, by anyone, including the service.
+-w /var/lib/lks-protected/ -p rwa -k protected_data
+
+## --- 32-bit syscall ABI ------------------------------------------------------------
+## ia32_emulation=0 is set on the kernel command line (x86_64). If it is not, add
+## "-a always,exit -F arch=b32 -S all -k compat_syscall" (x86_64 only).
+
+-e 2

@@ -8,8 +8,8 @@
  * and its exact reverse on unload. read() returns a fixed message,
  * write() accepts and discards data.
  *
- * Baseline: written and compiled against Linux 6.8; class_create() takes a
- * single argument since 6.4 (the THIS_MODULE argument was removed).
+ * Baseline: Linux >= 6.4 (single-argument class_create()); compiled against
+ * 6.8. See README.md for the older signature.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
@@ -18,7 +18,6 @@
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/module.h>
-#include <linux/version.h>
 
 #define LKS_NAME "lks_minimal"
 
@@ -70,11 +69,8 @@ static int __init lks_init(void)
 	if (ret)
 		goto err_region;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+	/* Linux >= 6.4 signature; older kernels take (THIS_MODULE, name). */
 	lks_class = class_create(LKS_NAME);
-#else
-	lks_class = class_create(THIS_MODULE, LKS_NAME);
-#endif
 	if (IS_ERR(lks_class)) {
 		ret = PTR_ERR(lks_class);
 		goto err_cdev;

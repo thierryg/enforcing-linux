@@ -1,0 +1,142 @@
+# AppArmor profile for OpenSSH sshd (listener + privileged monitor)
+# Target: OpenSSH 8.9 (Ubuntu 22.04) .. 10.x (sshd-session / sshd-auth split)
+# Policy ABI: AppArmor 3.0 (validates with apparmor_parser >= 3.0)
+#
+# Design:
+#   * The network-facing listener and privileged monitor run under this profile.
+#   * OpenSSH >= 9.8 re-execs /usr/lib/openssh/sshd-session (per connection);
+#     OpenSSH >= 10.0 additionally runs the unprivileged pre-auth parser
+#     /usr/lib/openssh/sshd-auth. sshd-session inherits this profile (ix),
+#     sshd-auth gets its own tight child profile (Cx) because it parses
+#     attacker-controlled input before authentication.
+#   * Interactive user sessions are started with "Ux": they leave confinement
+#     on purpose (a confined login shell is a different policy decision; see
+#     README). For SFTP-only hosts, switch the shell rule to the sftp child.
+#
+# [LAB ONLY] Load with: apparmor_parser -r usr.sbin.sshd   [ROOT REQUIRED: policy load]
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+@{SSHD_LIBEXEC}=/usr/lib/openssh /usr/libexec/openssh /usr/libexec
+
+profile sshd /usr/sbin/sshd flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/authentication>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/wutmp>
+
+  # ---- capabilities needed by the privileged monitor ----
+  capability audit_write,          # PAM / sshd audit records
+  capability chown,                # pty ownership
+  capability dac_override,         # read host keys owned by root:root 0600
+  capability dac_read_search,
+  capability fowner,
+  capability kill,                 # signal session children
+  capability net_bind_service,     # bind :22
+  capability setgid,
+  capability setuid,               # privilege separation and user switch
+  capability sys_chroot,           # privsep chroot to /run/sshd and ChrootDirectory
+  capability sys_resource,         # PAM limits
+  capability sys_tty_config,
+
+  # ---- network ----
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,              # DNS (UseDNS) / syslog over UDP
+  network inet6 dgram,
+  network netlink raw,             # PAM/audit netlink
+
+  # ---- signals and ptrace ----
+  signal (send) peer=sshd,
+  signal (send) peer=sshd//*,
+  signal (send) peer=unconfined,   # sessions started with Ux
+  signal (receive) peer=unconfined,
+  ptrace (read, trace) peer=sshd,  # privsep monitor inspecting its child
+
+  # ---- binaries ----
+  /usr/sbin/sshd mrix,
+  @{SSHD_LIBEXEC}/sshd-session mrix,
+  @{SSHD_LIBEXEC}/sshd-auth Cx -> sshd_auth,
+  @{SSHD_LIBEXEC}/sftp-server Cx -> sftp,
+
+  # interactive sessions: deliberately unconfined (scrubbed environment)
+  /{usr/,}bin/{bash,sh,dash,zsh,rbash} Ux,
+  /usr/bin/{passwd,login} Ux,
+
+  # ---- configuration and keys ----
+  /etc/ssh/ r,
+  /etc/ssh/** r,
+  /etc/ssh/ssh_host_*_key r,
+  /etc/motd r,
+  /etc/issue{,.net} r,
+  /etc/environment r,
+  /etc/default/locale r,
+  /etc/security/** r,
+  /etc/legal r,
+  /run/motd.dynamic{,.new} rw,
+
+  # ---- runtime ----
+  /run/sshd/ r,                    # privsep chroot directory
+  /run/sshd.pid rw,
+  /run/sshd/sshd.pid rw,
+  /run/systemd/notify w,           # Type=notify (OpenSSH >= 9.x / distro patch)
+  /dev/ptmx rw,
+  /dev/pts/* rw,
+  /dev/tty rw,
+  /dev/urandom r,
+  /dev/log w,
+  /var/log/btmp rw,
+  /var/log/lastlog rwk,
+  /run/utmp rwk,
+  @{PROC}/@{pid}/oom_score_adj rw,
+  @{PROC}/@{pid}/fd/ r,
+  @{PROC}/@{pid}/loginuid rw,
+  @{PROC}/@{pid}/uid_map r,
+  @{PROC}/sys/crypto/fips_enabled r,
+  /sys/fs/cgroup/** r,
+
+  # ---- user files read during authentication ----
+  @{HOMEDIRS}/ r,
+  owner @{HOME}/.ssh/ r,
+  @{HOME}/.ssh/authorized_keys{,2} r,
+  /etc/ssh/authorized_keys/* r,     # AuthorizedKeysFile alternative
+  @{HOME}/.ssh/rc r,
+
+  # never let the daemon touch these, even with dac_override
+  deny /etc/shadow w,
+  deny /etc/sudoers{,.d/**} w,
+  deny /boot/** w,
+  deny @{PROC}/sys/kernel/** w,
+
+  include if exists <local/usr.sbin.sshd>
+
+  # ------------------------------------------------------------------
+  # Unprivileged pre-authentication process (OpenSSH >= 10.0).
+  # It parses untrusted protocol data, so it gets almost nothing.
+  profile sshd_auth {
+    include <abstractions/base>
+    @{SSHD_LIBEXEC}/sshd-auth mr,
+    /etc/ssh/sshd_config r,
+    /etc/ssh/sshd_config.d/{,*} r,
+    /etc/ssh/ssh_host_*_key.pub r,
+    /dev/urandom r,
+    /dev/log w,
+    signal (receive) peer=sshd,
+  }
+
+  # ------------------------------------------------------------------
+  # SFTP subsystem (internal-sftp runs inside sshd-session instead).
+  profile sftp {
+    include <abstractions/base>
+    include <abstractions/nameservice>
+    @{SSHD_LIBEXEC}/sftp-server mr,
+    owner @{HOME}/ r,
+    owner @{HOME}/** rwlk,
+    deny @{HOME}/.ssh/** w,
+    /dev/log w,
+    signal (receive) peer=sshd,
+  }
+}

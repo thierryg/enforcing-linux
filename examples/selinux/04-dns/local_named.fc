@@ -1,0 +1,6 @@
+# Debian/Ubuntu layout uses /etc/bind, Fedora/RHEL use /etc/named.
+/etc/bind/tsig(/.*)?		gen_context(system_u:object_r:named_tsig_key_t,s0)
+/etc/named/tsig(/.*)?		gen_context(system_u:object_r:named_tsig_key_t,s0)
+
+/srv/named/zones(/.*)?		gen_context(system_u:object_r:named_zone_t,s0)
+/srv/named/dynamic(/.*)?	gen_context(system_u:object_r:named_cache_t,s0)

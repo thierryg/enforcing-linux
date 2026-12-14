@@ -1,0 +1,20 @@
+## <summary>Relocated PostgreSQL cluster and confined backup job.</summary>
+
+########################################
+## <summary>
+##	Read PostgreSQL logical dumps (e.g. for an off-site sync agent).
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`pgbackup_read_dumps',`
+	gen_require(`
+		type pgbackup_data_t;
+	')
+
+	list_dirs_pattern($1, pgbackup_data_t, pgbackup_data_t)
+	read_files_pattern($1, pgbackup_data_t, pgbackup_data_t)
+')

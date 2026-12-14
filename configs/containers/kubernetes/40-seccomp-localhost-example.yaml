@@ -1,0 +1,27 @@
+# 40-seccomp-localhost-example.yaml - a Pod using a node-local seccomp profile.
+# The JSON file must exist on every node under <kubelet-root>/seccomp/, i.e.
+# /var/lib/kubelet/seccomp/profiles/webapp.json (distribute it with the
+# Security Profiles Operator or configuration management).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: seccomp-localhost-demo
+  namespace: hardened-app
+spec:
+  automountServiceAccountToken: false
+  hostUsers: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: Localhost
+      localhostProfile: profiles/webapp.json
+  containers:
+    - name: app
+      image: registry.example.com/webapp:1.0.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: ["ALL"] }
+      resources:
+        limits: { cpu: 200m, memory: 128Mi }

@@ -1,0 +1,72 @@
+# LKS reference architecture D -- high-security infrastructure server: kernel command line
+# Every parameter is documented in Documentation/admin-guide/kernel-parameters.txt
+# (checked against Linux 6.12.121 and 7.4-rc6), except fips=, which is a __setup()
+# handler in crypto/fips.c (CONFIG_CRYPTO_FIPS) and is documented by distributions.
+# Lines starting with '#' are comments; join the others with spaces.
+#
+# RHEL/Fedora (BLS):  grubby --update-kernel=ALL --args="..."
+# UKI:                /etc/kernel/cmdline, rebuild and SIGN the UKI (the command line is
+#                     then covered by Secure Boot and measured by systemd-stub into PCR 11)
+# [LAB ONLY] test on a VM snapshot first: several options make recovery harder.
+
+# Major LSM SELinux. Landlock, lockdown and Yama as minor LSMs. "bpf" is
+# deliberately absent: no BPF LSM programs can be attached on this host.
+# On AppArmor-only distributions use apparmor in place of selinux (see the doc).
+lsm=landlock,lockdown,yama,selinux
+enforcing=1
+
+# Lockdown confidentiality: integrity restrictions PLUS no kprobes, no perf/BPF
+# reads of kernel memory, no /proc/kcore, no tracefs, no reading of XFRM secrets.
+lockdown=confidentiality
+module.sig_enforce=1
+
+# IMA: boot-time built-in policies until the custom signed policy in
+# /etc/ima/ima-policy is loaded (see configs/ima/). Appraisal enforced.
+# With Secure Boot on and CONFIG_IMA_ARCH_POLICY, ima_appraise=fix|log is ignored.
+ima_policy=tcb|secure_boot
+ima_appraise=enforce
+ima_hash=sha256
+
+# CPU side channels: default mitigations plus SMT off on affected CPUs, TSX off.
+mitigations=auto,nosmt
+tsx=off
+
+# Memory hardening (same as A).
+init_on_alloc=1
+init_on_free=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=1
+vsyscall=none
+debugfs=off
+proc_mem.force_override=never
+
+# DMA isolation.
+iommu.strict=1
+iommu.passthrough=0
+efi=disable_early_pci_dma
+# Intel:
+intel_iommu=on
+# AMD (use instead of the Intel line):
+# amd_iommu=force_isolation
+
+# x86_64: no 32-bit syscall ABI.
+ia32_emulation=0
+
+# Fail closed: panic on oops, reboot 10 s later into the attested boot chain.
+oops=panic
+panic=10
+
+# Do not credit RDRAND/RDSEED or a bootloader-provided seed when initializing
+# the RNG (the RNG still mixes them in; this only delays "crng ready").
+random.trust_cpu=off
+random.trust_bootloader=off
+
+# Audit from early boot with a large backlog (audit rules use -f 2).
+audit=1
+audit_backlog_limit=16384
+
+# FIPS 140 mode (RHEL family). On RHEL 10 it must be set at INSTALLATION time
+# (switching after install is unsupported; fips-mode-setup was removed). On RHEL 9
+# use fips-mode-setup --enable. Only meaningful with a validated kernel+crypto stack.
+# fips=1

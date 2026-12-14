@@ -1,0 +1,50 @@
+# LKS reference architecture E -- network firewall and gateway: kernel command line
+# Every parameter is documented in Documentation/admin-guide/kernel-parameters.txt
+# (checked against Linux 6.12.121 and 7.4-rc6). Join non-comment lines with spaces.
+#
+# Debian/Ubuntu (GRUB):  GRUB_CMDLINE_LINUX in /etc/default/grub ; update-grub
+# RHEL/Fedora (BLS):     grubby --update-kernel=ALL --args="..."
+# UKI / systemd-boot:    /etc/kernel/cmdline, then rebuild the UKI
+# [LAB ONLY] Keep serial/IPMI console access before changing a remote gateway.
+
+# Major LSM: AppArmor on Debian/Ubuntu/SUSE 15; replace with selinux on RHEL/Fedora/SLES 16.
+# No bpf LSM: a gateway runs no BPF-based security agents, and fewer LSMs is less code.
+lsm=landlock,lockdown,yama,apparmor
+
+# Confidentiality mode: also blocks kprobes, perf and BPF reads of kernel memory and
+# /proc/kcore. The gateway does not need kernel tracing in production; debug on the
+# HA peer or boot a maintenance entry without this parameter.
+lockdown=confidentiality
+module.sig_enforce=1
+
+# Memory hardening (CPU cost is low for forwarding: packets are not zeroed per hop,
+# only slab objects and pages on allocation/free).
+init_on_alloc=1
+init_on_free=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=1
+vsyscall=none
+debugfs=off
+proc_mem.force_override=never
+
+# DMA isolation for NICs (a compromised NIC firmware must not reach kernel memory).
+iommu.strict=1
+iommu.passthrough=0
+efi=disable_early_pci_dma
+intel_iommu=on
+
+# x86_64: no 32-bit syscall ABI.
+ia32_emulation=0
+
+# Reboot on oops (the HA peer takes over) and after a panic.
+oops=panic
+panic=10
+
+# Audit from early boot.
+audit=1
+audit_backlog_limit=16384
+
+# Serial console for out-of-band management (adjust port and speed; ttyAMA0 on many ARM64 boards).
+console=tty0
+console=ttyS0,115200n8

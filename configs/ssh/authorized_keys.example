@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# ~/.ssh/authorized_keys - restrictive examples (sshd(8) "AUTHORIZED_KEYS FILE
+# FORMAT"). One key per line: [options] keytype base64 comment.
+# The key material below is a placeholder ("AAAA...") - replace it.
+#
+# "restrict" (OpenSSH >= 7.2) turns off EVERYTHING: port/agent/X11
+# forwarding, PTY allocation, ~/.ssh/rc. Re-enable only what is needed
+# (pty, port-forwarding, ...). Prefer it to listing no-* options, because it
+# also covers capabilities added in future releases.
+
+# 1. Interactive human login from the office networks only, key expires.
+#    expiry-time= : OpenSSH >= 7.7 (YYYYMMDD[HHMM[SS]], local time; "Z" = UTC).
+restrict,pty,from="192.0.2.0/24,2001:db8:100::/48",expiry-time="20271231" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERPLACEHOLDERPLACEHOLDERPLACEH alice@laptop
+
+# 2. FIDO2 hardware key: require a touch (default) AND user verification
+#    (PIN/biometric). verify-required: OpenSSH >= 8.4. Never add
+#    no-touch-required unless the key was created with -O no-touch-required
+#    for an unattended use case.
+restrict,pty,verify-required sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIPLACEHOLDERPLACEHOLDERPLACEHOLDERAAAABHNzaDo= alice@yubikey
+
+# 3. Backup robot: forced read-only rsync of one tree, from the backup host.
+#    The client's requested command is ignored and exported in
+#    $SSH_ORIGINAL_COMMAND for rrsync to validate.
+restrict,from="198.51.100.20",command="/usr/bin/rrsync -ro /srv/backup" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERPLACEHOLDERPLACEHOLDERPLACEH backup@bkp01
+
+# 4. Monitoring: a single fixed command, nothing else.
+restrict,from="198.51.100.30",command="/usr/lib/nagios/plugins/check_load -w 5,4,3 -c 10,8,6" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERPLACEHOLDERPLACEHOLDERPLACEH nagios@mon01
+
+# 5. Tunnel-only key: may forward to one internal service, no shell.
+#    permitopen restricts -L destinations; command= prevents a shell.
+restrict,port-forwarding,permitopen="db.internal:5432",command="/bin/false" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERPLACEHOLDERPLACEHOLDERPLACEH tunnel@ci
+
+# 6. Trust a CA for this account only (instead of TrustedUserCAKeys server-
+#    wide), accepting certificates that list principal "deploy".
+cert-authority,principals="deploy",restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERPLACEHOLDERPLACEHOLDERPLACEH user-ca@example

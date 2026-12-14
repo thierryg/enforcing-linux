@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: MIT
+# /etc/ssh/sshd_config - hardened OpenSSH server configuration.
+#
+# Baseline: OpenSSH >= 8.9 (Ubuntu 22.04, RHEL 9 ships 8.7 - see notes).
+# Options that need a newer release live in sshd_config.d/ drop-ins so that
+# this file parses everywhere. Validate BEFORE reloading, from a second session:
+#     sshd -t -f /etc/ssh/sshd_config            # syntax + semantic check
+#     sshd -T -C user=alice,host=h,addr=192.0.2.10 | less   # effective config
+#
+# Semantics to remember (sshd_config(5)):
+#  * For most keywords the FIRST value obtained wins. Files pulled in by
+#    Include at the top therefore OVERRIDE what follows in this file.
+#  * A Match block lasts until the next Match or the end of the file, and only
+#    a subset of keywords is allowed inside it. Keep Match blocks at the end.
+#  * Distribution crypto policies: on RHEL/Fedora/CentOS Stream/Rocky/Alma the
+#    Ciphers/MACs/KexAlgorithms come from /etc/crypto-policies/back-ends/
+#    opensshserver.config (included via sshd_config.d/50-redhat.conf). Either
+#    leave the algorithm lines below commented and use
+#    "update-crypto-policies --set FUTURE" (or a custom subpolicy), or put
+#    them in a drop-in sorted BEFORE 50-redhat.conf (e.g. 40-crypto.conf).
+
+Include /etc/ssh/sshd_config.d/*.conf
+
+# ---------------------------------------------------------------- network --
+Port 22
+AddressFamily any
+#ListenAddress 192.0.2.1
+#ListenAddress 2001:db8::1
+
+# -------------------------------------------------------------- host keys --
+# Ed25519 first; RSA (>= 3072 bits) only for old clients. No DSA/ECDSA.
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+# Host certificates signed by the host CA (see ca/ssh-ca-setup.sh). Clients
+# that trust the CA (@cert-authority in known_hosts) skip TOFU prompts.
+#HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub
+
+# ------------------------------------------------------------ algorithms --
+# Hybrid post-quantum KEX first (sntrup761x25519: OpenSSH >= 8.5, default
+# since 9.0). mlkem768x25519-sha256 (>= 9.9, default since 10.0) is added by
+# sshd_config.d/10-openssh-9.9plus.conf.
+KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,rsa-sha2-512,rsa-sha2-256
+# Accept FIDO2 (sk-*) keys and certificates, Ed25519, and RSA with SHA-2.
+# ssh-rsa (SHA-1 signatures) is disabled by default since OpenSSH 8.8.
+PubkeyAcceptedAlgorithms sk-ssh-ed25519-cert-v01@openssh.com,ssh-ed25519-cert-v01@openssh.com,sk-ecdsa-sha2-nistp256-cert-v01@openssh.com,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,sk-ssh-ed25519@openssh.com,ssh-ed25519,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256
+CASignatureAlgorithms ssh-ed25519,sk-ssh-ed25519@openssh.com,rsa-sha2-512,rsa-sha2-256
+
+# --------------------------------------------------------------- logging --
+# VERBOSE logs the fingerprint of the key (or certificate ID and serial) used
+# for each login: required to attribute sessions to keys.
+SyslogFacility AUTH
+LogLevel VERBOSE
+
+# -------------------------------------------------------- authentication --
+LoginGraceTime 30
+PermitRootLogin no
+StrictModes yes
+MaxAuthTries 3
+MaxSessions 4
+# start:rate:full - begin dropping 30 % of unauthenticated connections at 10,
+# drop all at 60.
+MaxStartups 10:30:60
+
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+# User certificates signed by this CA are accepted for the principals listed
+# in AuthorizedPrincipalsFile (default: the user name must be a principal).
+TrustedUserCAKeys /etc/ssh/user_ca.pub
+AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
+# Key revocation list (KRL) generated with ssh-keygen -k. sshd refuses all
+# public keys if this file is set but unreadable, so create it (even empty).
+RevokedKeys /etc/ssh/revoked_keys
+
+HostbasedAuthentication no
+IgnoreRhosts yes
+PasswordAuthentication no
+PermitEmptyPasswords no
+# Needed only for PAM-driven second factors (TOTP), enabled per Match below.
+KbdInteractiveAuthentication no
+UsePAM yes
+AuthenticationMethods publickey
+
+# Only members of these groups may log in at all (checked before auth).
+AllowGroups ssh-users sftp-only
+
+# ---------------------------------------------------- session/forwarding --
+DisableForwarding yes
+AllowAgentForwarding no
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no
+PermitUserEnvironment no
+PermitUserRC no
+
+ClientAliveInterval 300
+ClientAliveCountMax 2
+TCPKeepAlive no
+Compression no
+UseDNS no
+PrintMotd no
+PrintLastLog yes
+Banner /etc/issue.net
+
+# In-process SFTP server: no binary needed inside a chroot, logs to AUTHPRIV.
+Subsystem sftp internal-sftp -f AUTHPRIV -l INFO
+
+# ================================================================ Match ==
+# Keep every Match block below this line.
+
+# SFTP-only accounts, jailed in /srv/sftp/<user>. The chroot directory and
+# every component above it must be root-owned and not group/world-writable;
+# the user writes only to /srv/sftp/<user>/upload (sftp-chroot-setup.sh).
+Match Group sftp-only
+	# Keys live outside the jail, root-owned: the user cannot add keys.
+	AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+	ChrootDirectory /srv/sftp/%u
+	ForceCommand internal-sftp -d /upload -f AUTHPRIV -l INFO
+	PermitTTY no
+	DisableForwarding yes
+	AllowTcpForwarding no
+	X11Forwarding no
+	AuthenticationMethods publickey
+
+# Administrators: public key AND a PAM second factor (TOTP via
+# pam_google_authenticator or pam_oath, see configs/pam/). Local port
+# forwarding is allowed for them, nothing else.
+Match Group admins
+	KbdInteractiveAuthentication yes
+	AuthenticationMethods publickey,keyboard-interactive:pam
+	DisableForwarding no
+	AllowTcpForwarding local
+	PermitOpen localhost:5432 localhost:8080
+
+# Break-glass account: certificate login only, no PAM second factor (for when
+# the MFA backend is down), and ONLY from the management network. The second
+# block denies the account from anywhere else. Audit every use.
+Match User breakglass Address 192.0.2.0/24,2001:db8:100::/48
+	AuthenticationMethods publickey
+	PubkeyAcceptedAlgorithms ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com
+Match User breakglass Address *,!192.0.2.0/24,!2001:db8:100::/48
+	DenyUsers breakglass
+
+# Automated backup pulls: read-only rsync restricted to one tree.
+# rrsync ships with rsync (Debian: /usr/bin/rrsync since rsync 3.2.4;
+# older Debian/RHEL: /usr/share/doc/rsync/support/rrsync, copy it first).
+Match User backup
+	ForceCommand /usr/bin/rrsync -ro /srv/backup
+	PermitTTY no
+	DisableForwarding yes

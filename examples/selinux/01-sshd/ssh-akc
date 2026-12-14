@@ -1,0 +1,12 @@
+#!/bin/sh
+# AuthorizedKeysCommand helper: print the cached public keys of user $1.
+# Installed as /usr/local/libexec/ssh-akc (root:root 0755), labeled
+# sshd_akc_exec_t by local_sshd_akc.fc.
+set -eu
+user=${1:?usage: ssh-akc USER}
+case $user in
+  *[!A-Za-z0-9._-]*|.*) exit 1 ;;   # refuse path tricks such as ../
+esac
+keyfile=/var/lib/ssh-akc/$user.pub
+[ -f "$keyfile" ] || exit 0
+exec cat -- "$keyfile"

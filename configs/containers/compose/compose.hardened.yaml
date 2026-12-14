@@ -1,0 +1,67 @@
+# compose.hardened.yaml - hardened service template (Compose Specification).
+# Chapter: docs/19-containers/19.7-docker-podman.md
+# Validate:  docker compose -f compose.hardened.yaml config -q
+# Test run:  docker compose -f compose.hardened.yaml -p lks-hardened up -d
+#            docker compose -p lks-hardened down      (removes only these containers)
+name: lks-hardened
+
+services:
+  app:
+    # Pin by digest in production (image: repo/name@sha256:...). debian:trixie is
+    # used so the file runs as-is on the lab host without pulling.
+    image: debian:trixie
+    command: ["sleep", "infinity"]
+    # Non-root numeric UID/GID: does not depend on /etc/passwd in the image.
+    user: "65534:65534"
+    read_only: true
+    init: true
+    cap_drop: ["ALL"]
+    # cap_add: ["NET_BIND_SERVICE"]   # only if binding < 1024 (or set
+    #                                   net.ipv4.ip_unprivileged_port_start)
+    security_opt:
+      - "no-new-privileges:true"
+      # Docker's default seccomp profile is applied implicitly; to use a
+      # custom, stricter profile:
+      # - "seccomp=./seccomp-app.json"
+      # AppArmor (Debian/Ubuntu/SUSE hosts): docker-default is implicit.
+      # - "apparmor=docker-default"
+      # SELinux (RHEL/Fedora with --selinux-enabled): container_t is implicit.
+      # - "label=type:container_t"
+    ipc: private
+    pids_limit: 128
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.50
+    ulimits:
+      nofile: { soft: 1024, hard: 2048 }
+      core: 0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+      - /run:rw,noexec,nosuid,nodev,size=4m,mode=0755
+    volumes:
+      # Read-only configuration; never bind the Docker socket or host / paths.
+      - type: bind
+        source: ./app-config
+        target: /etc/app
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [backend]
+    # No "ports:" - nothing is published. If required, bind to loopback:
+    # ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    restart: on-failure:5
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  backend:
+    driver: bridge
+    internal: true          # no route to the outside world (egress denied)
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "true"

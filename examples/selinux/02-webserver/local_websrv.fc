@@ -1,0 +1,5 @@
+/srv/www/shop(/.*)?			gen_context(system_u:object_r:httpd_shop_content_t,s0)
+/srv/www/shop/uploads(/.*)?		gen_context(system_u:object_r:httpd_shop_rw_content_t,s0)
+/srv/www/shop/audit(/.*)?		gen_context(system_u:object_r:httpd_shop_ra_content_t,s0)
+/srv/www/shop/cgi-bin(/.*)?		gen_context(system_u:object_r:httpd_shop_script_exec_t,s0)
+/srv/www/shop/.*\.htaccess	--	gen_context(system_u:object_r:httpd_shop_htaccess_t,s0)

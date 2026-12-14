@@ -1,0 +1,189 @@
+#!/usr/sbin/nft -f
+# =============================================================================
+# 08-kubernetes-node — Kubernetes worker node host firewall, dual-stack
+#                      (control-plane additions are commented)
+# -----------------------------------------------------------------------------
+# Threat model: unauthenticated/over-exposed kubelet (10250) and read-only
+# ports, etcd exposure, NodePort exposure to unintended sources, abuse of the
+# overlay (VXLAN/Geneve accepting encapsulated traffic from anywhere ==
+# arbitrary pod-network injection), pod -> cloud metadata credential theft,
+# the node being used as a router for non-cluster traffic.
+#
+# What this ruleset is NOT: a NetworkPolicy implementation. Pod-to-pod policy
+# belongs to the CNI (Calico, Cilium, Antrea, kube-router ...). This file
+# protects the NODE and the encapsulation/control channels.
+#
+# COEXISTENCE (no "flush ruleset"; see 07-container-host for the reasoning):
+#   * kube-proxy nftables mode (alpha 1.29, beta 1.31, GA 1.33) owns
+#     "table ip kube-proxy" and "table ip6 kube-proxy"; iptables mode (the
+#     default) and Calico/Cilium iptables rules live in the iptables-nft
+#     tables ("ip filter", "ip nat", "ip mangle", "ip raw" ...).
+#   * Cilium in eBPF kube-proxy-replacement mode performs service DNAT at
+#     tc/XDP BEFORE netfilter: a NodePort packet may never reach these chains.
+#   * We use priority filter - 10 so that our drops are evaluated first;
+#     our accepts do not override the CNI's drops.
+#   * Ports per kubernetes.io "Ports and Protocols", Cilium "System
+#     Requirements" and Calico "Requirements" (verified 2026-12-10).
+#
+# Requires: nftables >= 0.9.3, kernel >= 5.3. Validated: nftables 1.0.2 / 6.8.
+# =============================================================================
+
+define NODE_NET4   = { 10.0.0.0/24 }             # all node addresses (underlay)
+define NODE_NET6   = { 2001:db8:100::/64 }
+define CP_NET4     = { 10.0.0.0/28 }             # control-plane nodes
+define CP_NET6     = { 2001:db8:100::/124 }
+define LB_NET4     = { 10.0.1.0/28 }             # external LB health checkers
+define POD_NET4    = { 10.244.0.0/16 }           # cluster pod CIDR
+define POD_NET6    = { fd00:10:244::/56 }
+define SVC_NET4    = { 10.96.0.0/12 }            # service CIDR
+define SVC_NET6    = { fd00:10:96::/112 }
+define ADMIN4      = { 10.99.0.0/24 }
+define ADMIN6      = { 2001:db8:99::/64 }
+define NODEPORT_SRC4 = { 0.0.0.0/0 }             # narrow to your LB/clients!
+define NODEPORT_SRC6 = { ::/0 }
+
+table inet k8s_node_guard
+delete table inet k8s_node_guard
+
+table inet k8s_node_guard {
+
+    # ---- RAW prerouting: anti-spoofing ----------------------------------------
+    chain pre_raw {
+        type filter hook prerouting priority raw; policy accept;
+        udp sport 67 udp dport 68 accept
+        ip6 saddr :: meta l4proto ipv6-icmp accept
+        # LOOSE RPF: with overlays, ECMP, and pods behind veth/cali*/lxc*
+        # interfaces, strict mode produces false positives (e.g. Calico
+        # routes, Cilium's cilium_host). Loose mode still drops sources with
+        # no route at all (bogons on a default-route-less node, spoofed
+        # unroutable space).
+        fib saddr oif missing counter drop
+        # SYNPROXY for the host SSH daemon only (never for NodePorts: a
+        # notracked SYN is never DNATed by kube-proxy).
+        ip  saddr $ADMIN4 tcp dport 22 tcp flags & (fin|syn|rst|ack) == syn notrack
+        ip6 saddr $ADMIN6 tcp dport 22 tcp flags & (fin|syn|rst|ack) == syn notrack
+    }
+
+    # ---- INPUT: node services ----------------------------------------------------
+    chain input {
+        type filter hook input priority filter - 10; policy drop;
+
+        iif lo accept
+        ip  daddr 127.0.0.0/8 iif != lo counter drop
+        ip6 daddr ::1 iif != lo counter drop
+
+        tcp dport 22 ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        meta l4proto icmp      jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        ip  saddr $ADMIN4 tcp dport 22 accept
+        ip6 saddr $ADMIN6 tcp dport 22 accept
+
+        # kubelet API — control plane (logs/exec/port-forward) and metrics
+        # scrapers on the node network only. Never expose to the Internet.
+        ip  saddr $NODE_NET4 tcp dport 10250 accept
+        ip6 saddr $NODE_NET6 tcp dport 10250 accept
+        # Legacy kubelet read-only port (unauthenticated) — must stay closed.
+        tcp dport 10255 limit rate 5/minute log prefix "nft:k8s:kubelet-ro " level warn
+        tcp dport 10255 counter drop
+
+        # kube-proxy health (LB health checks for externalTrafficPolicy=Local).
+        ip saddr { $LB_NET4, $NODE_NET4 } tcp dport 10256 accept
+        ip6 saddr $NODE_NET6 tcp dport 10256 accept
+
+        # NodePort range (hostNetwork listeners or kube-proxy in modes that
+        # deliver locally; DNATed NodePort traffic is handled in forward).
+        ip  saddr $NODEPORT_SRC4 meta l4proto { tcp, udp } th dport 30000-32767 accept
+        ip6 saddr $NODEPORT_SRC6 meta l4proto { tcp, udp } th dport 30000-32767 accept
+
+        # ---- CNI data/control planes: ONLY from other nodes ----------------
+        # Accepting VXLAN/Geneve from anywhere lets an attacker inject
+        # packets into the pod network with arbitrary inner addresses.
+        ip  saddr $NODE_NET4 udp dport { 4789, 8472 } accept   # VXLAN (IANA 4789: Calico/Flannel; 8472: Linux default, Cilium/Flannel)
+        ip6 saddr $NODE_NET6 udp dport { 4789, 8472 } accept
+        ip  saddr $NODE_NET4 udp dport 6081 accept              # Geneve (Cilium, OVN-Kubernetes, Antrea)
+        ip6 saddr $NODE_NET6 udp dport 6081 accept
+        ip  saddr $NODE_NET4 udp dport { 51820, 51821, 51871 } accept   # WireGuard: Calico v4/v6, Cilium
+        ip6 saddr $NODE_NET6 udp dport { 51820, 51821, 51871 } accept
+        ip  saddr $NODE_NET4 tcp dport 179 accept               # BGP (Calico, kube-router, MetalLB-BGP)
+        ip6 saddr $NODE_NET6 tcp dport 179 accept
+        ip  saddr $NODE_NET4 meta l4proto ipip accept           # Calico IP-in-IP (IP protocol 4)
+        ip  saddr $NODE_NET4 meta l4proto esp accept            # Cilium/Calico IPsec (protocol 50)
+        ip  saddr $NODE_NET4 tcp dport { 4240, 4244 } accept    # Cilium health, Hubble server
+        ip  saddr $NODE_NET4 tcp dport 5473 accept              # Calico Typha
+        ip  saddr $NODE_NET4 tcp dport 9100 accept              # node_exporter (scraped from cluster)
+
+        # Pods reaching node-local services (CoreDNS node-local cache,
+        # hostNetwork agents). Adjust to your stack.
+        ip  saddr $POD_NET4 meta l4proto { tcp, udp } th dport 53 accept
+        ip6 saddr $POD_NET6 meta l4proto { tcp, udp } th dport 53 accept
+
+        # ---- Control-plane node additions (uncomment on CP nodes) ----------
+        # tcp dport 6443 accept                                  # kube-apiserver (all clients)
+        # ip saddr $CP_NET4 tcp dport 2379-2380 accept           # etcd client+peer: CP only
+        # ip6 saddr $CP_NET6 tcp dport 2379-2380 accept
+        # 10257 (controller-manager) / 10259 (scheduler) bind 127.0.0.1 by
+        # default: keep them closed here.
+
+        limit rate 10/minute burst 20 packets log prefix "nft:k8s:in:drop " level info
+        counter
+    }
+
+    chain icmp_in {
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 20/second burst 40 packets accept   # Cilium node health uses ICMP echo
+        counter drop
+    }
+    chain icmpv6_in {                       # RFC 4890 §4.4
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, ind-neighbor-solicit, ind-neighbor-advert, 148, 149 } ip6 hoplimit 255 accept
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report, 151, 152, 153 } ip6 saddr fe80::/10 accept
+        icmpv6 type echo-request limit rate 20/second burst 40 packets accept
+        counter drop
+    }
+
+    # ---- FORWARD: only cluster traffic is routed by a node ----------------------
+    chain forward {
+        type filter hook forward priority filter - 10; policy drop;
+
+        ct state vmap { invalid : drop, established : accept, related : accept }
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmp   type { destination-unreachable, time-exceeded, parameter-problem } accept
+
+        # Service/NodePort traffic DNATed by kube-proxy.
+        ct status dnat accept
+
+        # Pod metadata-credential theft (cloud IMDS). Use IMDSv2 hop-limit=1
+        # as well; IRSA/Workload Identity for legitimate access.
+        ip saddr $POD_NET4 ip daddr 169.254.169.254 counter reject with icmpx type admin-prohibited
+
+        # Pod <-> pod / pod <-> service / pod -> outside.
+        ip  saddr $POD_NET4 accept
+        ip  daddr $POD_NET4 accept
+        ip6 saddr $POD_NET6 accept
+        ip6 daddr $POD_NET6 accept
+        ip  daddr $SVC_NET4 accept
+        ip6 daddr $SVC_NET6 accept
+
+        limit rate 10/minute burst 20 packets log prefix "nft:k8s:fwd:drop " level info
+        counter
+    }
+
+    # ---- OUTPUT: node egress ----------------------------------------------------
+    # Node egress (registries, API server, cloud APIs, OS updates) is highly
+    # dynamic; a deny-all output breaks image pulls and kubelet. We block
+    # high-risk classes and leave allowlisting to an egress proxy/firewall.
+    chain output {
+        type filter hook output priority filter - 10; policy accept;
+        oif lo accept
+        ct state untracked tcp sport 22 accept           # SYNPROXY replies
+        tcp dport 25 limit rate 5/minute log prefix "nft:k8s:out:smtp " level warn
+        tcp dport 25 counter reject with tcp reset
+        # Only root (kubelet, containerd) may reach the cloud metadata
+        # service from the host itself; workloads using hostNetwork run as
+        # non-root and are blocked.
+        ip daddr 169.254.169.254 meta skuid != 0 counter reject with icmpx type admin-prohibited
+    }
+}

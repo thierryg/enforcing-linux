@@ -1,0 +1,35 @@
+## /etc/audit/rules.d/lks-ref-f.rules — Reference architecture F (container host)
+## Load with: augenrules --load   [ROOT REQUIRED: loads kernel audit rules]
+## Syscall names chosen to exist on both x86_64 and AArch64.
+-D
+-b 8192
+-f 1
+
+## Engine and runtime binaries (CIS Docker Benchmark watch list, trimmed)
+-w /usr/bin/dockerd -p x -k container-engine
+-w /usr/bin/containerd -p x -k container-engine
+-w /usr/bin/runc -p x -k container-engine
+-w /usr/bin/crun -p x -k container-engine
+-w /usr/bin/podman -p x -k container-engine
+
+## Engine configuration and ID mapping
+-w /etc/docker/ -p wa -k container-config
+-w /etc/containers/ -p wa -k container-config
+-w /etc/subuid -p wa -k container-config
+-w /etc/subgid -p wa -k container-config
+-w /etc/systemd/system/docker.service.d/ -p wa -k container-config
+
+## Engine API socket (root-equivalent)
+-w /run/docker.sock -p rwa -k container-socket
+
+## Namespace changes and classic escape primitives by logged-in users
+-a always,exit -F arch=b64 -S setns,unshare -F auid>=1000 -F auid!=unset -k ns-change
+-a always,exit -F arch=b64 -S mount,umount2,pivot_root,open_by_handle_at -F auid>=1000 -F auid!=unset -k container-escape
+
+## Kernel code loading and replacement
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k kmod
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+-a always,exit -F arch=b64 -S bpf -F success=1 -k bpf
+
+## Make the configuration immutable until reboot (must be last)
+-e 2

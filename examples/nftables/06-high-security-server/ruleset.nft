@@ -1,0 +1,195 @@
+#!/usr/sbin/nft -f
+# =============================================================================
+# 06-high-security-server — bastion / HSM front-end / signing server
+# -----------------------------------------------------------------------------
+# Threat model: a targeted adversary on the production network; insider with
+# network access; post-exploitation egress (C2, exfiltration, DNS tunnelling);
+# protocol-level evasion (IPv6 extension-header tricks, RH0, TCP flag/option
+# abuse, tiny MSS resource attacks); log flooding.
+#
+# Principles:
+#   * Two interfaces: mgmt0 (admin jump hosts only) and wan0 (service
+#     network, one TCP service). Nothing else is reachable.
+#   * Default DROP on input, forward AND output. Egress is enumerated per
+#     destination AND per local user (meta skuid): only root/systemd-timesyncd
+#     /the service account may talk to their dependencies.
+#   * Every drop is logged via NFLOG group 10 (ulogd2 -> SIEM), rate limited
+#     to protect the log pipeline.
+#   * ICMP echo is not answered on the service network (a deliberate,
+#     documented deviation from RFC 4890 §4.4.1's "must not drop" for echo);
+#     PMTUD/ND are fully preserved.
+#
+# Requires: nftables >= 0.9.3, kernel >= 5.3. Validated: nftables 1.0.2 / 6.8.
+# Sysctls (README.md): tcp_syncookies=1, nf_conntrack_tcp_loose=0,
+# accept_redirects=0, accept_source_route=0, accept_ra=0 on static hosts.
+# =============================================================================
+
+flush ruleset
+
+define MGMT_IF   = "mgmt0"
+define SVC_IF    = "wan0"
+define JUMP4     = { 10.99.0.10, 10.99.0.11 }     # admin jump hosts
+define JUMP6     = { 2001:db8:99::10, 2001:db8:99::11 }
+define CLIENTS4  = { 10.20.0.0/16 }               # authorised service clients
+define CLIENTS6  = { 2001:db8:20::/48 }
+define SVC_PORT  = 8443                           # the one service (TLS)
+define SVC_UID   = 990                            # service account UID
+define TIMESYNC_UID = 991                         # systemd-timesync (check: id -u systemd-timesync)
+define RESOLVER4 = 10.99.0.53
+define RESOLVER6 = 2001:db8:99::53
+define NTP4      = 10.99.0.123
+define NTP6      = 2001:db8:99::123
+define LOG4      = 10.99.0.14                     # syslog-TLS / SIEM collector
+define REPO4     = 10.99.0.80                     # internal package mirror
+
+table inet filter {
+
+    set svc_conn4 { type ipv4_addr; flags dynamic; size 8192; }
+    set svc_conn6 { type ipv6_addr; flags dynamic; size 8192; }
+    set svc_rate4 { type ipv4_addr; flags dynamic, timeout; timeout 1m; size 8192; }
+    set svc_rate6 { type ipv6_addr; flags dynamic, timeout; timeout 1m; size 8192; }
+
+    # Scanners that touched a closed port are blackholed for one hour
+    # (a "port-scan tripwire"); populated from the input chain itself.
+    set scanners4 { type ipv4_addr; flags dynamic, timeout; timeout 1h; size 65536; }
+    set scanners6 { type ipv6_addr; flags dynamic, timeout; timeout 1h; size 65536; }
+
+    # ---- RAW prerouting: earliest, cheapest drops -----------------------------
+    chain pre_raw {
+        type filter hook prerouting priority raw; policy accept;
+
+        ip6 saddr :: meta l4proto ipv6-icmp accept
+        fib saddr . iif oif missing counter drop
+
+        # Only our own unicast addresses are acceptable destinations.
+        fib daddr type { broadcast, multicast, anycast } meta l4proto { tcp, udp } counter drop
+
+        ip  saddr @scanners4 counter drop
+        ip6 saddr @scanners6 counter drop
+
+        # IPv6 Routing Header type 0 — deprecated by RFC 5095 (amplification,
+        # firewall evasion). Linux already refuses it; drop explicitly + count.
+        rt type 0 counter drop
+        # Hop-by-hop / destination-options headers are not needed by this
+        # host's traffic profile; MLD uses HBH (Router Alert) but only on
+        # link-local multicast, which is handled before reaching here.
+        iifname $SVC_IF exthdr hbh exists ip6 daddr != ff02::/16 counter drop
+
+        # TCP sanity — scanner and evasion fingerprints.
+        tcp flags & (fin|syn) == (fin|syn) counter drop
+        tcp flags & (syn|rst) == (syn|rst) counter drop
+        tcp flags & (fin|rst) == (fin|rst) counter drop
+        tcp flags & (fin|ack) == fin counter drop
+        tcp flags & (psh|ack) == psh counter drop
+        tcp flags & (ack|urg) == urg counter drop
+        tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter drop
+        # SYN with MSS < 536 (IPv4 minimum reassembly) — "SACK panic"-style
+        # resource attacks (CVE-2019-11477 class) relied on tiny MSS.
+        tcp flags & (fin|syn|rst|ack) == syn tcp option maxseg size 1-535 counter drop
+
+        # SYN-flood protection for the service via SYNPROXY (see input).
+        iifname $SVC_IF tcp dport $SVC_PORT tcp flags & (fin|syn|rst|ack) == syn notrack
+    }
+
+    # ---- INPUT -----------------------------------------------------------------
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif lo accept
+        ip  daddr 127.0.0.0/8 counter drop
+        ip6 daddr ::1 counter drop
+
+        iifname $SVC_IF tcp dport $SVC_PORT ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+        ct state vmap { invalid : jump log_drop, established : accept, related : accept }
+
+        meta l4proto icmp      jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        # Administration: SSH only from the jump hosts, only on mgmt0.
+        iifname $MGMT_IF ip  saddr $JUMP4 tcp dport 22 ct state new limit rate 10/minute accept
+        iifname $MGMT_IF ip6 saddr $JUMP6 tcp dport 22 ct state new limit rate 10/minute accept
+
+        # The service: authorised clients only, per-source caps.
+        iifname $SVC_IF ip  saddr $CLIENTS4 tcp dport $SVC_PORT ct state new jump svc_in
+        iifname $SVC_IF ip6 saddr $CLIENTS6 tcp dport $SVC_PORT ct state new jump svc_in
+
+        # Tripwire: any NEW TCP/UDP to anything else marks the source.
+        # CAUTION: an attacker who can spoof sources could blackhole a
+        # legitimate peer; RPF limits this to on-path/same-subnet spoofing,
+        # and the jump hosts are exempted so administration cannot be
+        # locked out.
+        ip  saddr $JUMP4 jump log_drop
+        ip6 saddr $JUMP6 jump log_drop
+        meta l4proto { tcp, udp } ct state new add @scanners4 { ip saddr }
+        meta l4proto { tcp, udp } ct state new add @scanners6 { ip6 saddr }
+        jump log_drop
+    }
+
+    chain svc_in {
+        add @svc_conn4 { ip  saddr ct count over 16 } jump log_reject
+        add @svc_conn6 { ip6 saddr ct count over 16 } jump log_reject
+        update @svc_rate4 { ip  saddr limit rate over 30/minute burst 10 packets } jump log_drop
+        update @svc_rate6 { ip6 saddr limit rate over 30/minute burst 10 packets } jump log_drop
+        accept
+    }
+
+    chain icmp_in {
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        iifname $MGMT_IF icmp type echo-request limit rate 2/second accept
+        jump log_drop
+    }
+
+    chain icmpv6_in {                               # RFC 4890 §4.4 (echo restricted)
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        # Static addressing: accept RAs only if you use SLAAC; default off.
+        # icmpv6 type nd-router-advert ip6 hoplimit 255 accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 ip6 hoplimit 1 accept
+        iifname $MGMT_IF icmpv6 type echo-request limit rate 2/second accept
+        jump log_drop
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        jump log_drop
+    }
+
+    # ---- OUTPUT: per-destination and per-user egress allowlist ----------------
+    chain output {
+        type filter hook output priority filter; policy drop;
+
+        oif lo accept
+        ct state vmap { invalid : jump log_drop, established : accept, related : accept }
+        ct state untracked tcp sport $SVC_PORT accept       # SYNPROXY SYN-ACKs
+
+        # Mandatory control traffic.
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld2-listener-report, mld-listener-report, mld-listener-done, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+
+        # DNS: only the system resolver stub (systemd-resolved runs as its
+        # own user; root covers glibc-direct setups). Adapt UIDs.
+        ip  daddr $RESOLVER4 meta l4proto { tcp, udp } th dport 53 meta skuid { 0, $SVC_UID } accept
+        ip6 daddr $RESOLVER6 meta l4proto { tcp, udp } th dport 53 meta skuid { 0, $SVC_UID } accept
+        ip  daddr $NTP4 udp dport 123 meta skuid { 0, $TIMESYNC_UID } accept
+        ip6 daddr $NTP6 udp dport 123 meta skuid { 0, $TIMESYNC_UID } accept
+        ip  daddr $LOG4 tcp dport 6514 meta skuid 0 accept     # rsyslog/ulogd as root
+        ip  daddr $REPO4 tcp dport 443 meta skuid 0 accept     # apt/dnf as root
+
+        # The service account may originate NOTHING else.
+        meta skuid $SVC_UID jump log_reject
+        jump log_reject
+    }
+
+    # ---- Logging helpers: NFLOG group 10 (ulogd2) -----------------------------
+    # Packets are copied to user space via nfnetlink_log; snaplen bounds the
+    # copy; the limit protects the SIEM from log floods. Drop is the verdict.
+    chain log_drop {
+        limit rate 30/minute burst 60 packets log prefix "nft:hs:drop " group 10 snaplen 128
+        counter drop
+    }
+    chain log_reject {
+        limit rate 30/minute burst 60 packets log prefix "nft:hs:reject " group 10 snaplen 128
+        meta l4proto tcp counter reject with tcp reset
+        counter reject with icmpx type admin-prohibited
+    }
+}

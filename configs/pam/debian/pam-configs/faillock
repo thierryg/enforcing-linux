@@ -1,0 +1,9 @@
+Name: Lock accounts after repeated authentication failures (pam_faillock, records failures)
+Default: no
+Priority: 0
+Auth-Type: Primary
+Auth:
+	[default=die]	pam_faillock.so authfail
+Account-Type: Additional
+Account:
+	required	pam_faillock.so

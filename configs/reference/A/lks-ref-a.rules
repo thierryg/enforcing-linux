@@ -1,0 +1,72 @@
+## /etc/audit/rules.d/lks-ref-a.rules
+## LKS reference architecture A -- hardened workstation
+## Syntax: auditctl(8), audit.rules(7). Loaded by augenrules(8), which emits the
+## last -D first, the last -b/-f next, and the last -e at the very end.
+## Syscall names are restricted to those that exist on both x86_64 and aarch64,
+## so "-F arch=b64" rules load unchanged on both (aarch64 has no open/chmod/chown/
+## unlink/rename; the *at() variants cover them).
+## [LAB ONLY] Install: cp lks-ref-a.rules /etc/audit/rules.d/ && augenrules --load
+
+-D
+-b 8192
+-f 1
+--backlog_wait_time 60000
+
+## Ignore noisy, low-value records
+-a always,exclude -F msgtype=CWD
+
+## --- Identity and authentication databases ---------------------------------
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/security/opasswd -p wa -k identity
+-w /etc/pam.d/ -p wa -k pam
+-w /etc/security/ -p wa -k pam
+
+## --- Privilege configuration ------------------------------------------------
+-w /etc/sudoers -p wa -k scope
+-w /etc/sudoers.d/ -p wa -k scope
+-w /etc/polkit-1/ -p wa -k scope
+-w /etc/usbguard/ -p wa -k usbguard
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+
+## --- MAC policy changes -------------------------------------------------------
+-w /etc/apparmor/ -p wa -k mac_policy
+-w /etc/apparmor.d/ -p wa -k mac_policy
+-w /etc/selinux/ -p wa -k mac_policy
+
+## --- Boot chain and kernel modules ------------------------------------------
+-w /boot/ -p wa -k boot
+-w /etc/default/grub -p wa -k boot
+-w /etc/kernel/ -p wa -k boot
+-w /etc/modprobe.d/ -p wa -k modules
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+
+## --- Use of privileged programs by real users -------------------------------
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F path=/usr/bin/pkexec -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+
+## --- Commands run as root on behalf of a logged-in user ---------------------
+-a always,exit -F arch=b64 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k root_cmd
+
+## --- Time and hostname changes ------------------------------------------------
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time_change
+-w /etc/localtime -p wa -k time_change
+
+## --- Kernel surface probes ----------------------------------------------------
+-a always,exit -F arch=b64 -S bpf -F auid>=1000 -F auid!=unset -k bpf
+-a always,exit -F arch=b64 -S ptrace -F a0=0x10 -k ptrace_attach
+-a always,exit -F arch=b64 -S open_by_handle_at -F success=0 -k open_by_handle
+
+## --- 32-bit syscall ABI ------------------------------------------------------
+## The kernel command line sets ia32_emulation=0 on x86_64. If a workstation keeps
+## 32-bit emulation (Steam, Wine), duplicate the b64 rules with -F arch=b32 or the
+## 32-bit entry points are not audited. On x86_64, catch any 32-bit syscall:
+## -a always,exit -F arch=b32 -S all -k compat_syscall
+
+## Make the configuration immutable until reboot (rule changes need a reboot).
+-e 2

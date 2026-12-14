@@ -1,0 +1,22 @@
+# batch-job.container - a network-less, fully read-only batch container.
+# Quadlet keys: see podman-systemd.unit(5).
+[Unit]
+Description=Hardened offline batch job
+
+[Container]
+Image=docker.io/library/debian:trixie
+Exec=/usr/bin/sha256sum /data/input.bin
+UserNS=auto
+User=65534
+Group=65534
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Network=none
+PidsLimit=32
+Memory=128m
+Volume=%h/batch/input.bin:/data/input.bin:ro,Z
+
+[Service]
+Type=oneshot
+RemainAfterExit=no

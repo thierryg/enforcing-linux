@@ -1,0 +1,82 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture B -- hardened internal Linux server
+# docs/23-reference-architectures/23.B-hardened-server.md
+#
+# Policy: default deny in all directions. Inbound: SSH from the bastion/admin
+# network, the service port from declared client networks, metrics from the
+# monitoring network. Outbound: only infrastructure services (DNS, NTP, package
+# mirror/proxy, log collector, backup target).
+# Validate (no root, nothing applied to the host):  unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Install: see README.md in this directory.
+
+flush ruleset
+
+# --- Site definitions (edit) ---------------------------------------------
+define ADMIN_V4      = { 10.10.0.0/24 }          # bastion hosts
+define ADMIN_V6      = { fd00:10:10::/64 }
+define CLIENTS_V4    = { 10.20.0.0/16 }          # application tier
+define CLIENTS_V6    = { fd00:10:20::/48 }
+define MONITOR_V4    = { 10.30.0.10 }
+define MONITOR_V6    = { fd00:10:30::10 }
+define SERVICE_TCP   = { 5432 }                  # e.g. PostgreSQL
+define DNS_V4        = { 10.0.0.53, 10.0.1.53 }
+define NTP_V4        = { 10.0.0.123 }
+define MIRROR_V4     = { 10.0.2.80 }             # package mirror or HTTP(S) proxy
+define LOGHOST_V4    = { 10.0.3.14 }             # syslog over TLS (6514) / journal-remote (19532)
+define BACKUP_V4     = { 10.0.4.22 }
+
+table inet lks_filter {
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ct state invalid drop
+		ct state established,related accept
+
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-neighbor-solicit, nd-neighbor-advert } accept
+		fib saddr . iif oif missing drop
+
+		meta l4proto icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+		icmp type echo-request limit rate 10/second accept
+		icmpv6 type echo-request limit rate 10/second accept
+
+		# SSH: admin networks only, new connections rate limited.
+		ip saddr $ADMIN_V4 tcp dport 22 ct state new limit rate 30/minute burst 20 packets accept
+		ip6 saddr $ADMIN_V6 tcp dport 22 ct state new limit rate 30/minute burst 20 packets accept
+
+		# The service itself.
+		ip saddr $CLIENTS_V4 tcp dport $SERVICE_TCP accept
+		ip6 saddr $CLIENTS_V6 tcp dport $SERVICE_TCP accept
+
+		# Prometheus node_exporter.
+		ip saddr $MONITOR_V4 tcp dport 9100 accept
+		ip6 saddr $MONITOR_V6 tcp dport 9100 accept
+
+		limit rate 10/minute burst 20 packets log prefix "lks-B in-drop: " level info
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oif "lo" accept
+		ct state invalid drop
+		ct state established,related accept
+
+		meta l4proto ipv6-icmp accept
+		meta l4proto icmp accept
+
+		ip daddr $DNS_V4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr $NTP_V4 udp dport 123 accept
+		ip daddr $MIRROR_V4 tcp dport { 80, 443, 3128 } accept
+		ip daddr $LOGHOST_V4 tcp dport { 6514, 19532 } accept
+		ip daddr $BACKUP_V4 tcp dport 22 accept
+
+		limit rate 10/minute burst 20 packets log prefix "lks-B out-reject: " level warn
+		reject with icmpx type admin-prohibited
+	}
+}

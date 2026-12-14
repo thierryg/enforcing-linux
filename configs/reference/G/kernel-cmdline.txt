@@ -1,0 +1,23 @@
+# Kernel command line — Reference architecture G (Kubernetes worker)
+# Join non-comment tokens with spaces. Immutable OSes: RHCOS/FCOS via MachineConfig/
+# rpm-ostree kargs; Talos via machine.install.extraKernelArgs or Image Factory;
+# Flatcar via /usr/share/oem/grub.cfg or Ignition; Bottlerocket via settings.boot.
+#
+# Major LSM: choose ONE.
+lsm=landlock,lockdown,yama,selinux,bpf
+# lsm=landlock,lockdown,yama,apparmor,bpf
+lockdown=integrity
+module.sig_enforce=1
+init_on_alloc=1
+slab_nomerge
+randomize_kstack_offset=on
+vsyscall=none
+#   x86_64 only
+debugfs=off
+cgroup_no_v1=all
+audit=1
+audit_backlog_limit=16384
+#   Optional for pools running untrusted/multi-team workloads (costs capacity):
+# mitigations=auto,nosmt
+#   Talos only, to switch SELinux from permissive to enforcing (new installs):
+# enforcing=1

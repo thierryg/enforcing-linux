@@ -1,0 +1,52 @@
+policy_module(local_webctr, 1.0.0)
+
+########################################
+#
+# Purpose: a dedicated SELinux process type for one containerized web
+# server (nginx listening on 8080/8443 inside the container), on
+# distributions that use the Reference Policy "container" module
+# (Debian 13, Ubuntu with selinux-policy-default, Gentoo, Arch).
+#
+# Compared with the generic container_t this type:
+#   * may bind only http_port_t (80, 443, 8080, 8443, ...);
+#   * may only READ the host content directory, labeled
+#     container_ro_file_t, never write it;
+#   * keeps container_t's MCS confinement: every container started by
+#     the engine still gets a unique category pair (s0:cX,cY).
+#
+# Run it with:
+#   podman run --security-opt label=type:webctr_t ...
+#
+
+########################################
+#
+# Declarations
+#
+
+gen_require(`
+	type container_ro_file_t;
+')
+
+container_domain_template(webctr)
+
+########################################
+#
+# webctr_t local policy
+#
+
+# nginx master drops privileges to the "nginx" user and binds the port.
+allow webctr_t self:capability { chown dac_override setgid setuid net_bind_service };
+allow webctr_t self:process { signal sigchld };
+allow webctr_t self:fifo_file rw_fifo_file_perms;
+allow webctr_t self:tcp_socket create_stream_socket_perms;
+allow webctr_t self:udp_socket create_socket_perms;
+
+corenet_tcp_bind_generic_node(webctr_t)
+corenet_tcp_bind_http_port(webctr_t)
+
+# Read-only content bind-mounted from the host.
+list_dirs_pattern(webctr_t, container_ro_file_t, container_ro_file_t)
+read_files_pattern(webctr_t, container_ro_file_t, container_ro_file_t)
+read_lnk_files_pattern(webctr_t, container_ro_file_t, container_ro_file_t)
+
+sysnet_dns_name_resolve(webctr_t)

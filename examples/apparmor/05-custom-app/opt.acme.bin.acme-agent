@@ -1,0 +1,94 @@
+# AppArmor profiles for a custom application: "acme-agent"
+#   /opt/acme/bin/acme-agent        long-running agent (reads config, keeps
+#                                   state, uploads reports over HTTPS)
+#   /opt/acme/libexec/acme-collect  helper exec'd by the agent to collect
+#                                   inventory; needs more read access but
+#                                   no network at all
+# Policy ABI: AppArmor 3.0
+#
+# Demonstrates: variables, owner, deny, audit, discrete profile transition
+# (Px) with an explicit target, rlimits, signal/ptrace peers, local overrides.
+#
+# [LAB ONLY] apparmor_parser -r opt.acme.bin.acme-agent  [ROOT REQUIRED]
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+@{ACME_ROOT}=/opt/acme
+@{ACME_STATE}=/var/lib/acme
+@{ACME_CONF}=/etc/acme
+
+profile acme-agent @{ACME_ROOT}/bin/acme-agent {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+
+  # resource ceilings enforced by AppArmor at profile attach time
+  set rlimit nofile <= 1024,
+  set rlimit nproc <= 64,
+  set rlimit as <= 1G,
+  set rlimit core <= 0,
+
+  # no capabilities at all; log any attempt
+  audit deny capability,
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,     # DNS
+  network inet6 dgram,
+
+  @{ACME_ROOT}/bin/acme-agent mr,
+  @{ACME_ROOT}/lib/** mr,
+  @{ACME_CONF}/ r,
+  @{ACME_CONF}/agent.toml r,
+  audit @{ACME_CONF}/credentials.json r,     # record every read of the secret
+  deny @{ACME_CONF}/** w,
+
+  @{ACME_STATE}/ r,
+  owner @{ACME_STATE}/** rwk,
+  owner /var/log/acme/agent.log a,           # append-only log
+  owner /run/acme/ rw,
+  owner /run/acme/agent.pid rw,
+
+  # the helper runs under its own profile, environment scrubbed
+  @{ACME_ROOT}/libexec/acme-collect Px -> acme-collect,
+  deny /{usr/,}bin/** x,
+  deny /tmp/** mx,
+  deny /dev/shm/** mx,
+
+  signal (send) set=(term, kill) peer=acme-collect,
+  signal (receive) peer=unconfined,
+
+  @{PROC}/@{pid}/stat r,
+  @{PROC}/@{pid}/fd/ r,
+  /dev/urandom r,
+
+  include if exists <local/opt.acme.bin.acme-agent>
+}
+
+profile acme-collect @{ACME_ROOT}/libexec/acme-collect {
+  include <abstractions/base>
+
+  audit deny network,                        # the collector never talks to the net
+  deny capability,
+
+  @{ACME_ROOT}/libexec/acme-collect mr,
+  @{ACME_ROOT}/lib/** mr,
+  /etc/os-release r,
+  /usr/lib/os-release r,
+  /var/lib/dpkg/status r,
+  /var/lib/rpm/** r,
+  @{PROC}/cpuinfo r,
+  @{PROC}/meminfo r,
+  @{PROC}/sys/kernel/{osrelease,hostname} r,
+  /sys/class/dmi/id/{sys_vendor,product_name} r,
+  # results are handed back through the state dir
+  owner @{ACME_STATE}/inventory/ rw,
+  owner @{ACME_STATE}/inventory/*.json rw,
+
+  signal (receive) peer=acme-agent,
+
+  include if exists <local/opt.acme.libexec.acme-collect>
+}

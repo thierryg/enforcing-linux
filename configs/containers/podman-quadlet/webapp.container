@@ -1,0 +1,56 @@
+# webapp.container - hardened Podman Quadlet unit (Podman >= 4.4; some keys need
+# newer releases, see README). Rootless: ~/.config/containers/systemd/
+# Rootful: /etc/containers/systemd/   Then: systemctl [--user] daemon-reload
+#                                           systemctl [--user] start webapp
+# Generated service name: webapp.service
+# Chapter: docs/19-containers/19.7-docker-podman.md
+
+[Unit]
+Description=Hardened example web application (rootless Podman)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+# Pin by digest in production; fully qualified names avoid short-name spoofing.
+Image=docker.io/library/nginx:stable
+ContainerName=webapp
+# Kernel-assigned subordinate ID range per container (needs /etc/subuid ranges
+# large enough; rootless: --userns=auto requires podman >= 4.x [VERIFY]).
+UserNS=auto
+User=101
+Group=101
+ReadOnly=true
+ReadOnlyTmpfs=true
+Tmpfs=/var/cache/nginx:rw,noexec,nosuid,nodev,size=32m
+Tmpfs=/run:rw,noexec,nosuid,nodev,size=4m
+NoNewPrivileges=true
+DropCapability=all
+# Bind <1024 only if needed; otherwise listen on 8080 in the container.
+# AddCapability=CAP_NET_BIND_SERVICE
+# Podman applies containers-common's default seccomp profile. A stricter one:
+# SeccompProfile=/etc/containers/seccomp/webapp.json
+# SELinux hosts: container_t is the default label; keep labelling enabled.
+SecurityLabelType=container_t
+Mask=/proc/sys/kernel:/sys/firmware
+PidsLimit=256
+Memory=256m
+Ulimit=nofile=1024:2048
+Ulimit=core=0
+ShmSize=16m
+Network=webapp.network
+PublishPort=127.0.0.1:8080:8080
+Volume=%h/webapp/conf:/etc/nginx/conf.d:ro,Z
+HealthCmd=/usr/bin/curl -fsS http://127.0.0.1:8080/ || exit 1
+LogDriver=journald
+AutoUpdate=registry
+Notify=false
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+# The systemd unit around the container is itself sandboxable, but conmon and
+# podman need user namespaces and mounts: do not set RestrictNamespaces=yes or
+# PrivateUsers=yes here.
+
+[Install]
+WantedBy=default.target

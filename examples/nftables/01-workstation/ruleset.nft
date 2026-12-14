@@ -1,0 +1,182 @@
+#!/usr/sbin/nft -f
+# =============================================================================
+# 01-workstation — hardened single-user desktop/laptop, dual-stack
+# -----------------------------------------------------------------------------
+# Threat model: hostile or untrusted L2 (café/hotel Wi-Fi, conference LAN),
+# opportunistic scanning, rogue RA/redirects, credential-sniffing services
+# accidentally left listening, malware attempting direct-to-MX spam or
+# lateral movement. The workstation offers NO services to the network except
+# (optionally) SSH from a trusted LAN prefix.
+#
+# Requires: nftables >= 0.9.3 (synproxy, inet fib), kernel >= 5.3 (synproxy
+# in nft); validated with nftables 1.0.2 on Linux 6.8.
+# Companion sysctls (NOT set here — see README.md):
+#   net.ipv4.tcp_syncookies=1  net.ipv4.tcp_timestamps=1
+#   net.netfilter.nf_conntrack_tcp_loose=0  (required by synproxy)
+#
+# Deploy [LAB ONLY until reviewed]: nft -c -f ruleset.nft && nft -f ruleset.nft
+# =============================================================================
+
+flush ruleset
+
+# ---- Variables to adapt -----------------------------------------------------
+# Trusted home/office prefixes from which SSH is allowed (empty-ish defaults
+# use documentation prefixes RFC 5737 / RFC 3849 — replace them).
+define TRUSTED_LAN4 = { 192.168.1.0/24 }
+define TRUSTED_LAN6 = { fd00:1::/64 }
+define SSH_PORT     = 22
+
+table inet filter {
+
+    # ---- Sets ---------------------------------------------------------------
+    # Ports protected by SYNPROXY (SYN handled with syncookies before conntrack).
+    set synproxy_ports {
+        type inet_service
+        elements = { $SSH_PORT }
+    }
+
+    # Per-source SSH rate meters (dynamic, self-expiring).
+    set ssh_meter4 {
+        type ipv4_addr
+        flags dynamic, timeout
+        timeout 1m
+        size 4096
+    }
+    set ssh_meter6 {
+        type ipv6_addr
+        flags dynamic, timeout
+        timeout 1m
+        size 4096
+    }
+
+    # ---- RAW prerouting: anti-spoofing + synproxy bypass of conntrack ----
+    # priority raw (-300) runs after defragmentation (-400) and before
+    # conntrack (-200), so "notrack" here prevents conntrack entry creation.
+    chain pre_raw {
+        type filter hook prerouting priority raw; policy accept;
+
+        # DHCPv4 OFFER/ACK may arrive before we own an address/route; the
+        # RPF lookup below would otherwise drop them.
+        udp sport 67 udp dport 68 accept
+        # IPv6 DAD (NS) and MLDv2 reports legitimately use :: as source.
+        ip6 saddr :: meta l4proto ipv6-icmp accept
+
+        # Strict reverse-path filter (RFC 3704 strict mode) for IPv4 AND IPv6:
+        # drop if the reply route to the source would not leave through the
+        # interface the packet arrived on. Covers IPv6, which has no
+        # rp_filter sysctl. nft_fib performs a FIB lookup with saddr as
+        # destination and iif as constraint.
+        fib saddr . iif oif missing counter drop
+
+        # Pure SYNs to synproxy ports bypass conntrack (handled in input).
+        tcp dport @synproxy_ports tcp flags & (fin|syn|rst|ack) == syn notrack
+    }
+
+    # ---- INPUT: default deny ------------------------------------------------
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif lo accept
+        # Loopback addresses arriving on a real interface are spoofed.
+        ip  daddr 127.0.0.0/8 counter drop
+        ip6 daddr ::1         counter drop
+
+        # SYNPROXY: answers untracked SYN with a syncookie SYN-ACK, validates
+        # the client's ACK (seen as INVALID because tcp_loose=0), then opens
+        # the real connection to the local socket. Must precede "invalid drop".
+        tcp dport @synproxy_ports ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+
+        # Stateful core.
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        # Malformed TCP flag combinations (scanner fingerprints).
+        tcp flags & (fin|syn) == (fin|syn) counter drop
+        tcp flags & (syn|rst) == (syn|rst) counter drop
+        tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter drop
+
+        meta l4proto icmp      jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        # DHCPv6 client (replies come from link-local servers/relays).
+        ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+
+        # SSH from trusted prefixes only, per-source rate limited.
+        ip saddr $TRUSTED_LAN4 tcp dport $SSH_PORT ct state new jump ssh_in
+        ip6 saddr $TRUSTED_LAN6 tcp dport $SSH_PORT ct state new jump ssh_in
+
+        # Optional desktop services — uncomment deliberately:
+        # udp dport 5353 ip daddr 224.0.0.251 accept   # mDNS (Avahi)
+        # udp dport 5353 ip6 daddr ff02::fb accept      # mDNS IPv6
+
+        # Silently drop broadcast/multicast noise without logging it.
+        meta pkttype { broadcast, multicast } drop
+
+        # Rate-limited log of what falls through to the policy.
+        limit rate 5/minute burst 10 packets log prefix "nft:ws:in:drop " level info
+        counter
+    }
+
+    chain ssh_in {
+        update @ssh_meter4 { ip saddr limit rate over 6/minute burst 3 packets } counter drop
+        update @ssh_meter6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 6/minute burst 3 packets } counter drop
+        accept
+    }
+
+    # ICMPv4: errors needed for PMTUD and diagnostics; echo rate-limited.
+    # (Most errors already match "ct state related" above.)
+    chain icmp_in {
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 5/second burst 10 packets accept
+        counter drop
+    }
+
+    # ICMPv6 for a host, RFC 4890 §4.4.
+    chain icmpv6_in {
+        # §4.4.1 must not drop: errors (1, 2, 3, 4) — 2 (packet-too-big) is
+        # mandatory for IPv6 PMTUD since routers never fragment.
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        # §4.4.1: Neighbor Discovery and Inverse ND: hop limit MUST be 255
+        # (RFC 4861 §6.1/§7.1) — proves the sender is on-link.
+        icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, ind-neighbor-solicit, ind-neighbor-advert } ip6 hoplimit 255 accept
+        # §4.4.1: SEND certification path (148/149), hop limit 255.
+        icmpv6 type { 148, 149 } ip6 hoplimit 255 accept
+        # §4.4.1: MLD (130-132, 143) and Multicast Router Discovery
+        # (151-153): link-local source only.
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 accept
+        icmpv6 type { 151, 152, 153 } ip6 saddr fe80::/10 accept
+        # §4.4.1: echo (128) — rate limited.
+        icmpv6 type echo-request limit rate 5/second burst 10 packets accept
+        # §4.4.4 policy: Redirect (137) dropped on an untrusted LAN (also set
+        # net.ipv6.conf.all.accept_redirects=0); Node Information (139/140)
+        # dropped; router-solicit (133) is irrelevant on a host.
+        counter drop
+    }
+
+    # ---- FORWARD: a workstation is not a router -----------------------------
+    # (Container/VM users: see 07-container-host instead.)
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        limit rate 5/minute log prefix "nft:ws:fwd:drop " level info
+    }
+
+    # ---- OUTPUT: permissive with targeted egress denials --------------------
+    # Full egress allowlisting on a desktop breaks too much (browsers,
+    # updaters, collaboration tools); block what has no legitimate use.
+    chain output {
+        type filter hook output priority filter; policy accept;
+
+        oif lo accept
+        ct state established,related accept
+        # Direct-to-MX SMTP from a workstation = spam bot. Submission (587/465)
+        # to your provider is still allowed.
+        tcp dport 25 limit rate 5/minute log prefix "nft:ws:out:smtp " level warn
+        tcp dport 25 reject with tcp reset
+        # Legacy cleartext/LAN protocols that should never leave a laptop.
+        tcp dport { 23, 135, 137-139, 445 } reject with tcp reset
+        udp dport { 137, 138 } reject
+        # Never originate packets with a forged source (catches broken tools
+        # and some raw-socket malware): source must be a local address.
+        fib saddr type != local ip saddr != 0.0.0.0 counter drop
+        fib saddr type != local ip6 saddr != :: counter drop
+    }
+}

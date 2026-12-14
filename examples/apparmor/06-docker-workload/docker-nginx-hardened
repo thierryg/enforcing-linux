@@ -1,0 +1,121 @@
+# AppArmor profile for a Docker/containerd/Podman workload: the official
+# "nginx" container image, run read-only and unprivileged.
+# Policy ABI: AppArmor 3.0
+#
+# Container profiles have NO attachment path: the runtime (runc/crun) asks the
+# kernel to switch to the named profile at exec of the container's PID 1
+# (aa_change_onexec via /proc/self/attr/apparmor/exec). Paths are the paths
+# *inside* the container's mount namespace.
+#
+# Structure: the tail of this profile reproduces the protective deny rules of
+# Docker's built-in "docker-default" template (moby: profiles/apparmor/
+# template.go) [VERIFY: re-diff against the moby version you run], and the
+# head replaces its blanket "file," / "capability," / "network," allows with
+# an allow-list for this image.
+#
+# Use:
+#   [LAB ONLY][ROOT REQUIRED: policy load] apparmor_parser -r docker-nginx-hardened
+#   docker run --rm --read-only --tmpfs /var/cache/nginx --tmpfs /var/run \
+#     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+#     --cap-add NET_BIND_SERVICE \
+#     --security-opt apparmor=docker-nginx-hardened -p 8080:80 nginx:stable
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+profile docker-nginx-hardened flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+
+  # ---- capabilities (must also be in the container's bounding set) ----
+  capability chown,
+  capability setuid,
+  capability setgid,
+  capability net_bind_service,
+  capability dac_override,          # entrypoint touches /var/cache/nginx
+  deny capability sys_admin,
+  deny capability sys_module,
+  deny capability sys_ptrace,
+  deny capability net_admin,
+  deny capability net_raw,          # no raw sockets, no ping spoofing
+  deny capability mac_admin,
+  deny capability mac_override,
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,               # resolver
+  network inet6 dgram,
+  deny network raw,
+  deny network packet,
+
+  # ---- entrypoint (/docker-entrypoint.sh and /docker-entrypoint.d/*.sh) ----
+  /docker-entrypoint.sh rix,
+  /docker-entrypoint.d/ r,
+  /docker-entrypoint.d/*.sh rix,
+  /docker-entrypoint.d/*.envsh rix,
+  /{usr/,}bin/{sh,dash,bash} rix,
+  /{usr/,}bin/{cat,cut,echo,find,grep,head,id,ln,mkdir,sed,sort,tr,touch,basename,dirname,env,printf,test} rix,
+  "/usr/bin/\[" rix,
+  /usr/bin/envsubst rix,
+  /usr/bin/awk rix,
+  /usr/bin/mawk rix,
+
+  # ---- nginx ----
+  /usr/sbin/nginx rix,
+  /usr/lib/nginx/modules/*.so mr,
+  /etc/nginx/ r,
+  /etc/nginx/** r,
+  /etc/nginx/conf.d/*.conf rw,      # entrypoint renders templates (tmpfs or rw volume)
+  /usr/share/nginx/html/ r,
+  /usr/share/nginx/html/** r,
+  deny /usr/share/nginx/html/** wl,
+  /var/cache/nginx/ rw,
+  /var/cache/nginx/** rwk,
+  /var/run/ rw,
+  /var/run/nginx.pid rw,
+  /run/ rw,
+  /run/nginx.pid rw,
+  /var/log/nginx/* w,
+  /dev/stdout w,
+  /dev/stderr w,
+  /proc/self/fd/[12] w,
+  /etc/passwd r,
+  /etc/group r,
+  /etc/nsswitch.conf r,
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/os-release r,
+  /usr/lib/os-release r,
+  @{PROC}/sys/kernel/random/boot_id r,
+  @{PROC}/@{pid}/fd/ r,
+  /sys/devices/system/cpu/online r,
+
+  # ---- signals ----
+  signal (receive) peer=unconfined,           # host / docker kill
+  signal (send, receive) peer=docker-nginx-hardened,
+  ptrace (trace, read, tracedby, readby) peer=docker-nginx-hardened,
+
+  # ---- protective rules inherited from docker-default ----
+  deny mount,
+  deny umount,
+  deny pivot_root,
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # no fresh code inside the container
+  deny /tmp/** mx,
+  deny /var/cache/nginx/** mx,
+  deny /dev/shm/** mx,
+}

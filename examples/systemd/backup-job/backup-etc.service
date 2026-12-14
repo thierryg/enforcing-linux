@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+# backup-etc.service - nightly archive of /etc, started by backup-etc.timer.
+#
+# Demonstrates a root job reduced to ONE capability: CAP_DAC_READ_SEARCH lets
+# it read every file (including /etc/shadow) without being able to write,
+# chown, kill, mount, or load modules. It has no network at all.
+# Archives land in /var/lib/backup-etc (StateDirectory=), mode 0600.
+#
+# Install: cp backup-etc.service backup-etc.timer /etc/systemd/system/
+#          systemctl daemon-reload && systemctl enable --now backup-etc.timer
+# Test:    systemctl start backup-etc.service && ls -l /var/lib/backup-etc
+# Check:   systemd-analyze security backup-etc.service  (measured: 0.9 SAFE, systemd 257)
+
+[Unit]
+Description=Archive /etc (hardened oneshot job)
+Documentation=man:systemd.timer(5) man:systemd.exec(5)
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+# Keep 14 archives. %%Y etc. are escaped so systemd does not expand them.
+ExecStart=/bin/sh -ceu 'umask 077; f="$STATE_DIRECTORY/etc-$(date +%%Y%%m%%dT%%H%%M%%S).tar.gz"; tar --create --gzip --file "$f" --directory / etc; ls -1t "$STATE_DIRECTORY"/etc-*.tar.gz | tail -n +15 | xargs -r rm -f --'
+User=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+UMask=0077
+StateDirectory=backup-etc
+StateDirectoryMode=0700
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# Be gentle with the host.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=25%
+TimeoutStartSec=30min

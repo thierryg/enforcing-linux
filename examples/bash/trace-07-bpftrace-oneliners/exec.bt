@@ -1,0 +1,12 @@
+#!/usr/bin/env bpftrace
+/*
+ * exec.bt — every successful exec (tracepoint sched:sched_process_exec).
+ * bpftrace >= 0.9.4 for args->filename on __data_loc fields.
+ */
+BEGIN { printf("%-8s %-8s %-6s %-16s %s\n", "PID", "PPID", "UID", "COMM", "FILENAME"); }
+
+tracepoint:sched:sched_process_exec
+{
+	printf("%-8d %-8d %-6d %-16s %s\n", pid, curtask->real_parent->tgid,
+	       uid, comm, str(args->filename));
+}

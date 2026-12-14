@@ -1,0 +1,1413 @@
+From 92b9be9478bf1ed0cd8511f462210b794e3f1727 Mon Sep 17 00:00:00 2001
+From: Cookbook Example <cookbook@example.invalid>
+Date: Thu, 10 Dec 2026 14:28:29 +0100
+Subject: [PATCH 2/3] security: add the enforcer example LSM
+
+Enforcer is a small deny-list LSM written for the implementation
+cookbook. It shows the moving parts every in-tree LSM needs on 6.12:
+
+ - DEFINE_LSM() with an lsm_info, an lsm_id and security_add_hooks();
+ - cred and task security blobs requested through lsm_blob_sizes;
+ - hooks: bprm_creds_for_exec, bprm_check_security, file_open,
+   socket_connect, socket_sendmsg, task_kill, ptrace_access_check,
+   kernel_module_request, cred_prepare and cred_transfer;
+ - an RCU-published policy loaded through securityfs, with permissive
+   and enforcing modes, a write-once lock and CAP_MAC_ADMIN checks;
+ - rate-limited AVC records through common_lsm_audit();
+ - an enforcer= boot parameter.
+
+Add "enforcer" to every CONFIG_LSM default, just before "bpf".
+
+Signed-off-by: Cookbook Example <cookbook@example.invalid>
+---
+ .../admin-guide/kernel-parameters.txt         |   8 +
+ MAINTAINERS                                   |   6 +
+ security/Kconfig                              |  11 +-
+ security/Makefile                             |   1 +
+ security/enforcer/Kconfig                     |  38 ++
+ security/enforcer/Makefile                    |   2 +
+ security/enforcer/audit.c                     | 120 ++++++
+ security/enforcer/enforcer.c                  | 397 ++++++++++++++++++
+ security/enforcer/enforcer.h                  | 157 +++++++
+ security/enforcer/fs.c                        | 261 ++++++++++++
+ security/enforcer/policy.c                    | 274 ++++++++++++
+ 11 files changed, 1270 insertions(+), 5 deletions(-)
+ create mode 100644 security/enforcer/Kconfig
+ create mode 100644 security/enforcer/Makefile
+ create mode 100644 security/enforcer/audit.c
+ create mode 100644 security/enforcer/enforcer.c
+ create mode 100644 security/enforcer/enforcer.h
+ create mode 100644 security/enforcer/fs.c
+ create mode 100644 security/enforcer/policy.c
+
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+index 5f2ecf40f..e961eb0a7 100644
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -1513,6 +1513,14 @@
+ 			(in particular on some ATI chipsets).
+ 			The kernel tries to set a reasonable default.
+ 
++	enforcer=	[SECURITY] Control the enforcer example LSM.
++			Format: { "off" | "0" | "permissive" | "enforcing" }
++			off, 0 -- do not initialize enforcer.
++			permissive -- log would-be denials only.
++			enforcing -- deny and log.
++			The default comes from
++			CONFIG_SECURITY_ENFORCER_DEFAULT_ENFORCING.
++
+ 	enforcing=	[SELINUX] Set initial enforcing status.
+ 			Format: {"0" | "1"}
+ 			See security/selinux/Kconfig help text.
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 644b8d3f9..81a62381b 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -8355,6 +8355,12 @@ M:	Maxim Levitsky <maximlevitsky@gmail.com>
+ S:	Maintained
+ F:	drivers/media/rc/ene_ir.*
+ 
++ENFORCER EXAMPLE SECURITY MODULE
++M:	Cookbook Example <cookbook@example.invalid>
++L:	linux-security-module@vger.kernel.org
++S:	Odd Fixes
++F:	security/enforcer/
++
+ EPAPR HYPERVISOR BYTE CHANNEL DEVICE DRIVER
+ M:	Laurentiu Tudor <laurentiu.tudor@nxp.com>
+ L:	linuxppc-dev@lists.ozlabs.org
+diff --git a/security/Kconfig b/security/Kconfig
+index ce9f1a651..b7679aa58 100644
+--- a/security/Kconfig
++++ b/security/Kconfig
+@@ -225,6 +225,7 @@ source "security/safesetid/Kconfig"
+ source "security/lockdown/Kconfig"
+ source "security/landlock/Kconfig"
+ source "security/ipe/Kconfig"
++source "security/enforcer/Kconfig"
+ 
+ source "security/integrity/Kconfig"
+ 
+@@ -265,11 +266,11 @@ endchoice
+ config LSM
+ 	string "Ordered list of enabled LSMs"
+ 	depends on SECURITY
+-	default "landlock,lockdown,yama,loadpin,safesetid,smack,selinux,tomoyo,apparmor,ipe,bpf" if DEFAULT_SECURITY_SMACK
+-	default "landlock,lockdown,yama,loadpin,safesetid,apparmor,selinux,smack,tomoyo,ipe,bpf" if DEFAULT_SECURITY_APPARMOR
+-	default "landlock,lockdown,yama,loadpin,safesetid,tomoyo,ipe,bpf" if DEFAULT_SECURITY_TOMOYO
+-	default "landlock,lockdown,yama,loadpin,safesetid,ipe,bpf" if DEFAULT_SECURITY_DAC
+-	default "landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf"
++	default "landlock,lockdown,yama,loadpin,safesetid,smack,selinux,tomoyo,apparmor,ipe,enforcer,bpf" if DEFAULT_SECURITY_SMACK
++	default "landlock,lockdown,yama,loadpin,safesetid,apparmor,selinux,smack,tomoyo,ipe,enforcer,bpf" if DEFAULT_SECURITY_APPARMOR
++	default "landlock,lockdown,yama,loadpin,safesetid,tomoyo,ipe,enforcer,bpf" if DEFAULT_SECURITY_TOMOYO
++	default "landlock,lockdown,yama,loadpin,safesetid,ipe,enforcer,bpf" if DEFAULT_SECURITY_DAC
++	default "landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,enforcer,bpf"
+ 	help
+ 	  A comma-separated list of LSMs, in initialization order.
+ 	  Any LSMs left off this list, except for those with order
+diff --git a/security/Makefile b/security/Makefile
+index cc0982214..f9b45cc43 100644
+--- a/security/Makefile
++++ b/security/Makefile
+@@ -26,6 +26,7 @@ obj-$(CONFIG_CGROUPS)			+= device_cgroup.o
+ obj-$(CONFIG_BPF_LSM)			+= bpf/
+ obj-$(CONFIG_SECURITY_LANDLOCK)		+= landlock/
+ obj-$(CONFIG_SECURITY_IPE)		+= ipe/
++obj-$(CONFIG_SECURITY_ENFORCER)	+= enforcer/
+ 
+ # Object integrity file lists
+ obj-$(CONFIG_INTEGRITY)			+= integrity/
+diff --git a/security/enforcer/Kconfig b/security/enforcer/Kconfig
+new file mode 100644
+index 000000000..a23b86ad8
+--- /dev/null
++++ b/security/enforcer/Kconfig
+@@ -0,0 +1,38 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config SECURITY_ENFORCER
++	bool "Enforcer: example deny-list LSM (implementation cookbook)"
++	depends on SECURITY && NET
++	select SECURITYFS
++	select SECURITY_NETWORK
++	default n
++	help
++	  Enforcer is a small teaching LSM. It denies execution of listed
++	  files for every task, and confines tasks that execute listed files:
++	  confined tasks cannot open listed files, connect or send to listed
++	  IPv4/IPv6 prefixes and ports, signal or ptrace unconfined tasks, or
++	  (optionally) trigger kernel module autoloading. The policy is loaded
++	  through /sys/kernel/security/enforcer/ and the LSM supports
++	  permissive and enforcing modes plus a write-once lock.
++
++	  It is not a substitute for SELinux, AppArmor, Landlock or a BPF LSM
++	  policy: it is a deny-list and exists to show how an in-tree LSM is
++	  structured.
++
++	  To enable it at boot, add "enforcer" to CONFIG_LSM or to the lsm=
++	  boot parameter. The enforcer= boot parameter accepts "off",
++	  "permissive" and "enforcing".
++
++	  If you are unsure how to answer this question, answer N.
++
++config SECURITY_ENFORCER_DEFAULT_ENFORCING
++	bool "Start Enforcer in enforcing mode"
++	depends on SECURITY_ENFORCER
++	default n
++	help
++	  Boot in enforcing mode instead of permissive mode. Enforcer is a
++	  deny-list, so with an empty policy nothing is denied in either
++	  mode; the setting only matters once a policy has been loaded
++	  through securityfs. The enforcer= boot parameter overrides this
++	  choice. Say N to start in permissive mode, which logs would-be
++	  denials without blocking them.
+diff --git a/security/enforcer/Makefile b/security/enforcer/Makefile
+new file mode 100644
+index 000000000..6d0578243
+--- /dev/null
++++ b/security/enforcer/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_SECURITY_ENFORCER) += enforcer.o policy.o fs.o audit.o
+diff --git a/security/enforcer/audit.c b/security/enforcer/audit.c
+new file mode 100644
+index 000000000..669066c0c
+--- /dev/null
++++ b/security/enforcer/audit.c
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Enforcer - decisions, statistics and audit records.
++ *
++ * Denials are reported through common_lsm_audit() (security/lsm_audit.c),
++ * which emits an AUDIT_AVC (1400) record using GFP_ATOMIC, so it is safe
++ * from the atomic contexts some hooks run in (task_kill, ptrace).
++ * Two limits protect the audit pipeline from a misbehaving task:
++ *   - a global token bucket (__ratelimit), and
++ *   - a per-task cap kept in the task security blob.
++ */
++
++#define pr_fmt(fmt) "enforcer: " fmt
++
++#include <linux/audit.h>
++#include <linux/ratelimit.h>
++#include <linux/uidgid.h>
++
++#include "enforcer.h"
++
++static const char *const enforcer_op_names[ENFORCER_OP_MAX] = {
++	[ENFORCER_OP_EXEC]	= "exec",
++	[ENFORCER_OP_OPEN]	= "open",
++	[ENFORCER_OP_CONNECT]	= "connect",
++	[ENFORCER_OP_SENDMSG]	= "sendmsg",
++	[ENFORCER_OP_KILL]	= "kill",
++	[ENFORCER_OP_PTRACE]	= "ptrace",
++	[ENFORCER_OP_MODREQ]	= "module_request",
++};
++
++/* At most 20 records per 5 seconds, system wide. */
++static DEFINE_RATELIMIT_STATE(enforcer_audit_rs, 5 * HZ, 20);
++
++const char *enforcer_op_name(enum enforcer_op op)
++{
++	return op < ENFORCER_OP_MAX ? enforcer_op_names[op] : "?";
++}
++
++const char *enforcer_mode_name(int mode)
++{
++	return mode == ENFORCER_MODE_ENFORCING ? "enforcing" : "permissive";
++}
++
++/* pre_audit callback: our fields precede the generic pid=/comm=/path=... */
++static void enforcer_pre_audit(struct audit_buffer *ab, void *data)
++{
++	struct common_audit_data *ad = data;
++	struct enforcer_audit *ea = container_of(ad, struct enforcer_audit, ad);
++
++	audit_log_format(ab, "lsm=%s op=%s action=%s", ENFORCER_NAME,
++			 enforcer_op_name(ea->op),
++			 ea->enforcing ? "denied" : "permissive-allowed");
++}
++
++static void enforcer_audit_denial(struct enforcer_audit *ea)
++{
++	struct enforcer_task *t = enforcer_task(current);
++
++	if (ea->noaudit)
++		return;
++	if (atomic_inc_return(&t->denials) > ENFORCER_TASK_AUDIT_MAX ||
++	    !__ratelimit(&enforcer_audit_rs)) {
++		this_cpu_inc(enforcer_stats.audit_suppressed);
++		return;
++	}
++	common_lsm_audit(&ea->ad, enforcer_pre_audit, NULL);
++}
++
++/*
++ * Common tail of every hook that found a matching rule. Returns @err in
++ * enforcing mode and 0 in permissive mode. Safe in atomic context.
++ */
++int enforcer_decide(struct enforcer_audit *ea, int err)
++{
++	ea->enforcing = READ_ONCE(enforcer_mode) == ENFORCER_MODE_ENFORCING;
++	if (ea->enforcing)
++		this_cpu_inc(enforcer_stats.denied[ea->op]);
++	else
++		this_cpu_inc(enforcer_stats.would_deny[ea->op]);
++	enforcer_audit_denial(ea);
++	return ea->enforcing ? err : 0;
++}
++
++/* Process context only (securityfs writers). */
++void enforcer_audit_mode_change(int old_mode, int new_mode, bool locked)
++{
++	struct audit_buffer *ab;
++
++	ab = audit_log_start(audit_context(), GFP_KERNEL, AUDIT_MAC_STATUS);
++	if (!ab)
++		return;
++	audit_log_format(ab, "lsm=%s mode=%s old_mode=%s locked=%d auid=%u ses=%u",
++			 ENFORCER_NAME, enforcer_mode_name(new_mode),
++			 enforcer_mode_name(old_mode), locked,
++			 from_kuid(&init_user_ns, audit_get_loginuid(current)),
++			 audit_get_sessionid(current));
++	audit_log_end(ab);
++}
++
++void enforcer_audit_policy_load(const struct enforcer_policy *pol, int result)
++{
++	struct audit_buffer *ab;
++
++	ab = audit_log_start(audit_context(), GFP_KERNEL, AUDIT_MAC_POLICY_LOAD);
++	if (!ab)
++		return;
++	audit_log_format(ab, "lsm=%s res=%d", ENFORCER_NAME, result == 0);
++	if (pol) {
++		audit_log_format(ab, " generation=%llu", pol->generation);
++		audit_log_format(ab, " deny_exec=%u deny_open=%u confine=%u",
++				 pol->n_path[ENFORCER_DENY_EXEC],
++				 pol->n_path[ENFORCER_DENY_OPEN],
++				 pol->n_path[ENFORCER_CONFINE]);
++		audit_log_format(ab, " deny_connect=%u", pol->n_net);
++	}
++	audit_log_format(ab, " auid=%u ses=%u",
++			 from_kuid(&init_user_ns, audit_get_loginuid(current)),
++			 audit_get_sessionid(current));
++	audit_log_end(ab);
++}
+diff --git a/security/enforcer/enforcer.c b/security/enforcer/enforcer.c
+new file mode 100644
+index 000000000..7f6b49eeb
+--- /dev/null
++++ b/security/enforcer/enforcer.c
+@@ -0,0 +1,397 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Enforcer - an example deny-list Linux Security Module (cookbook demo).
++ *
++ * Hook implementations and LSM registration. Pinned to Linux 6.12.y; every
++ * hook prototype below matches include/linux/lsm_hook_defs.h at 6.12.121.
++ *
++ * Model:
++ *  - "deny_exec" rules apply to every task.
++ *  - Executing a file named by a "confine" rule sets ENFORCER_CRED_CONFINED
++ *    in the new cred. The flag is inherited by every cred derived from it
++ *    and is never cleared (monotonic, like no_new_privs).
++ *  - Confined tasks are subject to "deny_open", "deny_connect" and
++ *    "deny_modreq confined", may not signal or ptrace unconfined tasks, and
++ *    may not change the policy.
++ *  - In permissive mode, denials are counted and audited but not enforced.
++ */
++
++#define pr_fmt(fmt) "enforcer: " fmt
++
++#include <linux/binfmts.h>
++#include <linux/fs.h>
++#include <linux/in.h>
++#include <linux/init.h>
++#include <linux/net.h>
++#include <linux/ptrace.h>
++#include <linux/socket.h>
++#include <linux/string.h>
++#include <net/ipv6.h>
++#include <net/sock.h>
++#include <uapi/linux/lsm.h>
++
++#include "enforcer.h"
++
++static int enforcer_enabled __ro_after_init = 1;
++bool enforcer_initialized __ro_after_init;
++
++/*
++ * Mode and lock are written from securityfs under enforcer_policy_lock and
++ * read locklessly by the hooks with READ_ONCE().
++ */
++int enforcer_mode = IS_ENABLED(CONFIG_SECURITY_ENFORCER_DEFAULT_ENFORCING) ?
++		    ENFORCER_MODE_ENFORCING : ENFORCER_MODE_PERMISSIVE;
++bool enforcer_locked;
++
++DEFINE_PER_CPU(struct enforcer_pcpu_stats, enforcer_stats);
++
++static inline void enforcer_count(enum enforcer_op op)
++{
++	this_cpu_inc(enforcer_stats.checked[op]);
++}
++
++/*
++ * Boot parameter: enforcer=off|permissive|enforcing
++ * __setup() handlers run from start_kernel() -> parse_args(), before
++ * security_init(), so "off" is seen before the LSM framework reads
++ * *lsm_info.enabled.
++ */
++static int __init enforcer_setup(char *str)
++{
++	if (!strcmp(str, "off") || !strcmp(str, "0"))
++		enforcer_enabled = 0;
++	else if (!strcmp(str, "permissive"))
++		enforcer_mode = ENFORCER_MODE_PERMISSIVE;
++	else if (!strcmp(str, "enforcing"))
++		enforcer_mode = ENFORCER_MODE_ENFORCING;
++	else
++		pr_warn("ignoring unknown enforcer= value '%s'\n", str);
++	return 1;
++}
++__setup("enforcer=", enforcer_setup);
++
++/* ---- cred blob lifetime ------------------------------------------------ */
++
++/*
++ * The framework allocates (zeroed) and frees the blob; we only copy state.
++ * cred_prepare runs for every prepare_creds(), including exec, so this is
++ * what makes the confined flag inherited.
++ */
++static int enforcer_cred_prepare(struct cred *new, const struct cred *old,
++				 gfp_t gfp)
++{
++	*enforcer_cred(new) = *enforcer_cred(old);
++	return 0;
++}
++
++/* keyctl(KEYCTL_SESSION_TO_PARENT) builds a cred via cred_alloc_blank. */
++static void enforcer_cred_transfer(struct cred *new, const struct cred *old)
++{
++	*enforcer_cred(new) = *enforcer_cred(old);
++}
++
++/* ---- exec ---------------------------------------------------------------- */
++
++/*
++ * Called once per execve() from bprm_execve(), with bprm->cred being the
++ * new, not yet committed cred: the only safe place to change our cred blob
++ * for the new program. bprm->file is the file named by execve() (the script
++ * itself for "#!" scripts, not the interpreter).
++ */
++static int enforcer_bprm_creds_for_exec(struct linux_binprm *bprm)
++{
++	const struct enforcer_policy *pol;
++	bool confine;
++
++	rcu_read_lock();
++	pol = rcu_dereference(enforcer_policy);
++	confine = pol && enforcer_policy_match_inode(pol, ENFORCER_CONFINE,
++						     file_inode(bprm->file));
++	rcu_read_unlock();
++
++	if (confine)
++		enforcer_cred(bprm->cred)->flags |= ENFORCER_CRED_CONFINED;
++	return 0;
++}
++
++/*
++ * Called from search_binary_handler() for every binfmt pass: for a "#!"
++ * script it runs for the script and again for the interpreter, so denying
++ * /usr/bin/python3 also denies scripts that use it.
++ */
++static int enforcer_bprm_check_security(struct linux_binprm *bprm)
++{
++	const struct enforcer_policy *pol;
++	bool hit;
++	struct enforcer_audit ea = {
++		.ad.type = LSM_AUDIT_DATA_FILE,
++		.ad.u.file = bprm->file,
++		.op = ENFORCER_OP_EXEC,
++	};
++
++	enforcer_count(ENFORCER_OP_EXEC);
++	rcu_read_lock();
++	pol = rcu_dereference(enforcer_policy);
++	hit = pol && enforcer_policy_match_inode(pol, ENFORCER_DENY_EXEC,
++						 file_inode(bprm->file));
++	rcu_read_unlock();
++
++	return hit ? enforcer_decide(&ea, -EACCES) : 0;
++}
++
++/* ---- files ---------------------------------------------------------------- */
++
++static int enforcer_file_open(struct file *file)
++{
++	const struct enforcer_policy *pol;
++	bool hit;
++	struct enforcer_audit ea = {
++		.ad.type = LSM_AUDIT_DATA_FILE,
++		.ad.u.file = file,
++		.op = ENFORCER_OP_OPEN,
++	};
++
++	/* Fast path: one load and one test for unconfined openers. */
++	if (!enforcer_cred_confined(file->f_cred))
++		return 0;
++
++	enforcer_count(ENFORCER_OP_OPEN);
++	rcu_read_lock();
++	pol = rcu_dereference(enforcer_policy);
++	hit = pol && enforcer_policy_match_inode(pol, ENFORCER_DENY_OPEN,
++						 file_inode(file));
++	rcu_read_unlock();
++
++	return hit ? enforcer_decide(&ea, -EACCES) : 0;
++}
++
++/* ---- network --------------------------------------------------------------- */
++
++/*
++ * Shared by connect() and sendmsg(). The address comes from user space via
++ * move_addr_to_kernel(); the protocol has not validated it yet, so check
++ * addrlen before every dereference. Malformed addresses are left to the
++ * protocol (which returns -EINVAL/-EAFNOSUPPORT); AF_UNSPEC means
++ * "disconnect" for connect() and is always allowed.
++ */
++static int enforcer_check_sockaddr(struct socket *sock,
++				   struct sockaddr *address, int addrlen,
++				   enum enforcer_op op)
++{
++	const struct enforcer_policy *pol;
++	struct lsm_network_audit net = {};
++	struct enforcer_audit ea = {
++		.ad.type = LSM_AUDIT_DATA_NET,
++		.ad.u.net = &net,
++		.op = op,
++	};
++	struct in6_addr a;
++	struct sock *sk = sock->sk;
++	u16 port;
++	bool hit;
++
++	if (!enforcer_cred_confined(current_cred()))
++		return 0;
++	if (!sk || (sk->sk_family != AF_INET && sk->sk_family != AF_INET6))
++		return 0;
++	if (!address || addrlen < (int)offsetofend(struct sockaddr, sa_family))
++		return 0;
++
++	switch (address->sa_family) {
++	case AF_INET: {
++		const struct sockaddr_in *sin = (struct sockaddr_in *)address;
++
++		if (addrlen < (int)sizeof(*sin))
++			return 0;
++		/* Normalize to v4-mapped so one rule table serves both. */
++		ipv6_addr_set_v4mapped(sin->sin_addr.s_addr, &a);
++		port = ntohs(sin->sin_port);
++		net.family = AF_INET;
++		net.v4info.daddr = sin->sin_addr.s_addr;
++		net.dport = sin->sin_port;
++		break;
++	}
++	case AF_INET6: {
++		const struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)address;
++
++		/* SIN6_LEN_RFC2133 (24): sin6_scope_id is optional. */
++		if (addrlen < SIN6_LEN_RFC2133)
++			return 0;
++		a = sin6->sin6_addr;	/* may be ::ffff:a.b.c.d - matches v4 rules */
++		port = ntohs(sin6->sin6_port);
++		net.family = AF_INET6;
++		net.v6info.daddr = sin6->sin6_addr;
++		net.dport = sin6->sin6_port;
++		break;
++	}
++	default:
++		return 0;	/* AF_UNSPEC and anything else */
++	}
++
++	enforcer_count(op);
++	net.sk = sk;
++	rcu_read_lock();
++	pol = rcu_dereference(enforcer_policy);
++	hit = pol && enforcer_policy_match_net(pol, &a, port);
++	rcu_read_unlock();
++
++	return hit ? enforcer_decide(&ea, -EACCES) : 0;
++}
++
++static int enforcer_socket_connect(struct socket *sock,
++				   struct sockaddr *address, int addrlen)
++{
++	return enforcer_check_sockaddr(sock, address, addrlen,
++				       ENFORCER_OP_CONNECT);
++}
++
++/*
++ * Unconnected UDP and TCP Fast Open (sendto(MSG_FASTOPEN)) never call
++ * connect(); without this hook they would bypass "deny_connect".
++ */
++static int enforcer_socket_sendmsg(struct socket *sock, struct msghdr *msg,
++				   int size)
++{
++	if (!msg->msg_name)
++		return 0;
++	return enforcer_check_sockaddr(sock, msg->msg_name, msg->msg_namelen,
++				       ENFORCER_OP_SENDMSG);
++}
++
++/* ---- tasks ---------------------------------------------------------------- */
++
++/*
++ * May be called with rcu_read_lock() held or from atomic context
++ * (kill_pid_usb_asyncio() passes @cred): must not sleep. Only reached for
++ * user-originated signals (check_kill_permission() skips kernel ones).
++ */
++static int enforcer_task_kill(struct task_struct *p, struct kernel_siginfo *info,
++			      int sig, const struct cred *cred)
++{
++	const struct cred *sender = cred ? cred : current_cred();
++	bool target_confined;
++	struct enforcer_audit ea = {
++		.ad.type = LSM_AUDIT_DATA_TASK,
++		.ad.u.tsk = p,
++		.op = ENFORCER_OP_KILL,
++	};
++
++	if (!enforcer_cred_confined(sender))
++		return 0;
++
++	enforcer_count(ENFORCER_OP_KILL);
++	rcu_read_lock();
++	target_confined = enforcer_cred_confined(__task_cred(p));
++	rcu_read_unlock();
++	if (target_confined)
++		return 0;
++
++	return enforcer_decide(&ea, -EPERM);
++}
++
++/*
++ * Called by __ptrace_may_access() with task_lock(child) held: atomic
++ * context. Covers ptrace(2) and /proc/<pid>/{mem,environ,maps,...} access
++ * (PTRACE_MODE_READ). PTRACE_MODE_NOAUDIT callers (for example procfs
++ * permission probes) must not generate audit records.
++ */
++static int enforcer_ptrace_access_check(struct task_struct *child,
++					unsigned int mode)
++{
++	bool child_confined;
++	struct enforcer_audit ea = {
++		.ad.type = LSM_AUDIT_DATA_TASK,
++		.ad.u.tsk = child,
++		.op = ENFORCER_OP_PTRACE,
++		.noaudit = mode & PTRACE_MODE_NOAUDIT,
++	};
++
++	if (!enforcer_cred_confined(current_cred()))
++		return 0;
++
++	enforcer_count(ENFORCER_OP_PTRACE);
++	rcu_read_lock();
++	child_confined = enforcer_cred_confined(__task_cred(child));
++	rcu_read_unlock();
++	if (child_confined)
++		return 0;
++
++	return enforcer_decide(&ea, -EPERM);
++}
++
++/* ---- kernel module autoload --------------------------------------------- */
++
++/*
++ * Called from __request_module() in the context of the task that triggered
++ * the autoload (for example socket(AF_<rare>, ...)). Reducing who can
++ * trigger autoloading shrinks the reachable kernel attack surface.
++ */
++static int enforcer_kernel_module_request(char *kmod_name)
++{
++	const struct enforcer_policy *pol;
++	enum enforcer_modreq modreq;
++	struct enforcer_audit ea = {
++		.ad.type = LSM_AUDIT_DATA_KMOD,
++		.ad.u.kmod_name = kmod_name,
++		.op = ENFORCER_OP_MODREQ,
++	};
++
++	enforcer_count(ENFORCER_OP_MODREQ);
++	rcu_read_lock();
++	pol = rcu_dereference(enforcer_policy);
++	modreq = pol ? pol->modreq : ENFORCER_MODREQ_ALLOW;
++	rcu_read_unlock();
++
++	if (modreq == ENFORCER_MODREQ_DENY_ALL ||
++	    (modreq == ENFORCER_MODREQ_DENY_CONFINED &&
++	     enforcer_cred_confined(current_cred())))
++		return enforcer_decide(&ea, -EPERM);
++	return 0;
++}
++
++/* ---- registration ---------------------------------------------------------- */
++
++static struct security_hook_list enforcer_hooks[] __ro_after_init = {
++	LSM_HOOK_INIT(cred_prepare, enforcer_cred_prepare),
++	LSM_HOOK_INIT(cred_transfer, enforcer_cred_transfer),
++	LSM_HOOK_INIT(bprm_creds_for_exec, enforcer_bprm_creds_for_exec),
++	LSM_HOOK_INIT(bprm_check_security, enforcer_bprm_check_security),
++	LSM_HOOK_INIT(file_open, enforcer_file_open),
++	LSM_HOOK_INIT(socket_connect, enforcer_socket_connect),
++	LSM_HOOK_INIT(socket_sendmsg, enforcer_socket_sendmsg),
++	LSM_HOOK_INIT(task_kill, enforcer_task_kill),
++	LSM_HOOK_INIT(ptrace_access_check, enforcer_ptrace_access_check),
++	LSM_HOOK_INIT(kernel_module_request, enforcer_kernel_module_request),
++};
++
++/*
++ * The framework turns each requested size into an offset into the shared
++ * blob (security/security.c: lsm_set_blob_size()), so after init these
++ * fields hold offsets, not sizes.
++ */
++struct lsm_blob_sizes enforcer_blob_sizes __ro_after_init = {
++	.lbs_cred = sizeof(struct enforcer_cred),
++	.lbs_task = sizeof(struct enforcer_task),
++};
++
++/* LSM_ID_ENFORCER is a local value: see the patch that adds it. */
++static const struct lsm_id enforcer_lsmid = {
++	.name = ENFORCER_NAME,
++	.id = LSM_ID_ENFORCER,
++};
++
++static int __init enforcer_init(void)
++{
++	security_add_hooks(enforcer_hooks, ARRAY_SIZE(enforcer_hooks),
++			   &enforcer_lsmid);
++	enforcer_initialized = true;
++	pr_info("initialized, mode=%s\n", enforcer_mode_name(enforcer_mode));
++	return 0;
++}
++
++DEFINE_LSM(enforcer) = {
++	.name = ENFORCER_NAME,
++	.enabled = &enforcer_enabled,
++	.init = enforcer_init,
++	.blobs = &enforcer_blob_sizes,
++};
+diff --git a/security/enforcer/enforcer.h b/security/enforcer/enforcer.h
+new file mode 100644
+index 000000000..d3e236be3
+--- /dev/null
++++ b/security/enforcer/enforcer.h
+@@ -0,0 +1,157 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Enforcer - an example deny-list Linux Security Module (cookbook demo).
++ *
++ * Shared definitions. Pinned to Linux 6.12.y (verified against 6.12.121).
++ */
++#ifndef _SECURITY_ENFORCER_H
++#define _SECURITY_ENFORCER_H
++
++#include <linux/atomic.h>
++#include <linux/cred.h>
++#include <linux/in6.h>
++#include <linux/lsm_audit.h>
++#include <linux/lsm_hooks.h>
++#include <linux/mutex.h>
++#include <linux/path.h>
++#include <linux/percpu.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/types.h>
++
++#define ENFORCER_NAME			"enforcer"
++#define ENFORCER_MAX_PATH_RULES		128
++#define ENFORCER_MAX_NET_RULES		128
++#define ENFORCER_MAX_POLICY_SIZE	(64 * 1024)
++/* After this many denials a task stops producing audit records. */
++#define ENFORCER_TASK_AUDIT_MAX		64
++
++enum enforcer_mode {
++	ENFORCER_MODE_PERMISSIVE = 0,
++	ENFORCER_MODE_ENFORCING = 1,
++};
++
++/* Rule kinds that name a file by its inode. */
++enum enforcer_path_kind {
++	ENFORCER_DENY_EXEC = 0,	/* global: nobody may execute it */
++	ENFORCER_DENY_OPEN,	/* confined tasks may not open it */
++	ENFORCER_CONFINE,	/* executing it confines the new cred */
++	ENFORCER_PATH_KINDS,
++};
++
++enum enforcer_modreq {
++	ENFORCER_MODREQ_ALLOW = 0,
++	ENFORCER_MODREQ_DENY_CONFINED,
++	ENFORCER_MODREQ_DENY_ALL,
++};
++
++/* Operations, used for statistics and audit records. */
++enum enforcer_op {
++	ENFORCER_OP_EXEC = 0,
++	ENFORCER_OP_OPEN,
++	ENFORCER_OP_CONNECT,
++	ENFORCER_OP_SENDMSG,
++	ENFORCER_OP_KILL,
++	ENFORCER_OP_PTRACE,
++	ENFORCER_OP_MODREQ,
++	ENFORCER_OP_MAX,
++};
++
++struct enforcer_path_rule {
++	struct path path;		/* holds a reference: pins dentry+mount */
++	const struct inode *inode;	/* d_backing_inode(path.dentry) */
++};
++
++/* IPv4 rules are stored as v4-mapped IPv6 (::ffff:a.b.c.d/96+n). */
++struct enforcer_net_rule {
++	struct in6_addr addr;
++	u8 prefixlen;			/* 0..128 */
++	u16 port;			/* host byte order, 0 = any port */
++};
++
++/*
++ * One immutable policy snapshot. Readers access it under rcu_read_lock();
++ * the writer publishes a new snapshot with rcu_assign_pointer() and frees
++ * the old one after synchronize_rcu() (path_put() may sleep, so the old
++ * snapshot cannot be released from an RCU callback).
++ */
++struct enforcer_policy {
++	unsigned int n_path[ENFORCER_PATH_KINDS];
++	struct enforcer_path_rule path[ENFORCER_PATH_KINDS][ENFORCER_MAX_PATH_RULES];
++	unsigned int n_net;
++	struct enforcer_net_rule net[ENFORCER_MAX_NET_RULES];
++	enum enforcer_modreq modreq;
++	u64 generation;
++	size_t text_len;
++	char *text;			/* the policy as written, for read-back */
++};
++
++/* Security blob in struct cred: immutable once the cred is committed. */
++struct enforcer_cred {
++	u32 flags;
++};
++
++#define ENFORCER_CRED_CONFINED	BIT(0)
++
++/* Security blob in struct task_struct: mutable per-task bookkeeping. */
++struct enforcer_task {
++	atomic_t denials;
++};
++
++struct enforcer_pcpu_stats {
++	u64 checked[ENFORCER_OP_MAX];
++	u64 denied[ENFORCER_OP_MAX];
++	u64 would_deny[ENFORCER_OP_MAX];
++	u64 audit_suppressed;
++};
++
++/* Audit context wrapper: common_lsm_audit() only knows the inner member. */
++struct enforcer_audit {
++	struct common_audit_data ad;
++	enum enforcer_op op;
++	bool enforcing;
++	bool noaudit;
++};
++
++extern struct lsm_blob_sizes enforcer_blob_sizes;
++extern struct enforcer_policy __rcu *enforcer_policy;
++extern struct mutex enforcer_policy_lock;
++extern int enforcer_mode;
++extern bool enforcer_locked;
++extern bool enforcer_initialized;
++extern atomic64_t enforcer_policy_loads;
++DECLARE_PER_CPU(struct enforcer_pcpu_stats, enforcer_stats);
++
++static inline struct enforcer_cred *enforcer_cred(const struct cred *cred)
++{
++	return cred->security + enforcer_blob_sizes.lbs_cred;
++}
++
++static inline struct enforcer_task *enforcer_task(const struct task_struct *task)
++{
++	return task->security + enforcer_blob_sizes.lbs_task;
++}
++
++static inline bool enforcer_cred_confined(const struct cred *cred)
++{
++	return enforcer_cred(cred)->flags & ENFORCER_CRED_CONFINED;
++}
++
++/* policy.c */
++struct enforcer_policy *enforcer_policy_parse(char *text, size_t len);
++void enforcer_policy_free(struct enforcer_policy *pol);
++int enforcer_policy_replace(struct enforcer_policy *newpol);
++bool enforcer_policy_match_inode(const struct enforcer_policy *pol,
++				 enum enforcer_path_kind kind,
++				 const struct inode *inode);
++bool enforcer_policy_match_net(const struct enforcer_policy *pol,
++			       const struct in6_addr *addr, u16 port);
++
++/* audit.c */
++const char *enforcer_op_name(enum enforcer_op op);
++const char *enforcer_mode_name(int mode);
++int enforcer_decide(struct enforcer_audit *ea, int err);
++void enforcer_audit_mode_change(int old_mode, int new_mode, bool locked);
++void enforcer_audit_policy_load(const struct enforcer_policy *pol, int result);
++
++#endif /* _SECURITY_ENFORCER_H */
+diff --git a/security/enforcer/fs.c b/security/enforcer/fs.c
+new file mode 100644
+index 000000000..66dc613e3
+--- /dev/null
++++ b/security/enforcer/fs.c
+@@ -0,0 +1,261 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Enforcer - securityfs interface: /sys/kernel/security/enforcer/
++ *
++ *   policy  (0600) read: the active policy text; write: replace the policy
++ *   mode    (0644) read: "permissive|enforcing[ locked]"
++ *                  write: "permissive", "enforcing" or "lock"
++ *   stats   (0444) per-operation counters
++ *
++ * Writers need CAP_MAC_ADMIN in the initial user namespace, both in the
++ * credentials that opened the file (file_ns_capable(), defeats "open as
++ * unprivileged, write through a setuid helper" confused deputies) and in
++ * the current credentials (capable()). Confined tasks can never write.
++ * "lock" switches to enforcing and makes policy and mode immutable until
++ * reboot.
++ */
++
++#define pr_fmt(fmt) "enforcer: " fmt
++
++#include <linux/capability.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/security.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++
++#include "enforcer.h"
++
++static int enforcer_may_write(struct file *file)
++{
++	if (!file_ns_capable(file, &init_user_ns, CAP_MAC_ADMIN) ||
++	    !capable(CAP_MAC_ADMIN))
++		return -EPERM;
++	if (enforcer_cred_confined(current_cred()))
++		return -EPERM;
++	if (READ_ONCE(enforcer_locked))
++		return -EPERM;
++	return 0;
++}
++
++/* ---- policy ------------------------------------------------------------- */
++
++static ssize_t enforcer_policy_read(struct file *file, char __user *buf,
++				    size_t count, loff_t *ppos)
++{
++	const struct enforcer_policy *pol;
++	ssize_t ret;
++
++	/* The mutex (not RCU) keeps the snapshot alive across copy_to_user(). */
++	mutex_lock(&enforcer_policy_lock);
++	pol = rcu_dereference_protected(enforcer_policy,
++					lockdep_is_held(&enforcer_policy_lock));
++	ret = pol ? simple_read_from_buffer(buf, count, ppos, pol->text,
++					    pol->text_len) : 0;
++	mutex_unlock(&enforcer_policy_lock);
++	return ret;
++}
++
++static ssize_t enforcer_policy_write(struct file *file, const char __user *buf,
++				     size_t count, loff_t *ppos)
++{
++	struct enforcer_policy *pol;
++	char *text;
++	ssize_t ret;
++
++	ret = enforcer_may_write(file);
++	if (ret)
++		return ret;
++	/* The whole policy must arrive in a single write() at offset 0. */
++	if (*ppos != 0)
++		return -EINVAL;
++	if (count == 0 || count > ENFORCER_MAX_POLICY_SIZE)
++		return -E2BIG;
++
++	text = memdup_user_nul(buf, count);
++	if (IS_ERR(text))
++		return PTR_ERR(text);
++
++	/* Parsing resolves paths and may sleep: do it outside the mutex. */
++	pol = enforcer_policy_parse(text, count);
++	kfree(text);
++	if (IS_ERR(pol)) {
++		enforcer_audit_policy_load(NULL, PTR_ERR(pol));
++		return PTR_ERR(pol);
++	}
++
++	mutex_lock(&enforcer_policy_lock);
++	/* Re-check under the lock: "lock" may have raced with us. */
++	if (READ_ONCE(enforcer_locked)) {
++		mutex_unlock(&enforcer_policy_lock);
++		enforcer_policy_free(pol);
++		return -EPERM;
++	}
++	enforcer_policy_replace(pol);
++	enforcer_audit_policy_load(pol, 0);
++	mutex_unlock(&enforcer_policy_lock);
++	return count;
++}
++
++static const struct file_operations enforcer_policy_fops = {
++	.read = enforcer_policy_read,
++	.write = enforcer_policy_write,
++	.llseek = generic_file_llseek,
++};
++
++/* ---- mode ----------------------------------------------------------------- */
++
++static ssize_t enforcer_mode_read(struct file *file, char __user *buf,
++				  size_t count, loff_t *ppos)
++{
++	char tmp[32];
++	int len;
++
++	len = scnprintf(tmp, sizeof(tmp), "%s%s\n",
++			enforcer_mode_name(READ_ONCE(enforcer_mode)),
++			READ_ONCE(enforcer_locked) ? " locked" : "");
++	return simple_read_from_buffer(buf, count, ppos, tmp, len);
++}
++
++static ssize_t enforcer_mode_write(struct file *file, const char __user *buf,
++				   size_t count, loff_t *ppos)
++{
++	char tmp[16];
++	int old, new;
++	bool lock = false;
++	ssize_t ret;
++
++	ret = enforcer_may_write(file);
++	if (ret)
++		return ret;
++	if (*ppos != 0 || count == 0 || count >= sizeof(tmp))
++		return -EINVAL;
++	if (copy_from_user(tmp, buf, count))
++		return -EFAULT;
++	tmp[count] = '\0';
++	strim(tmp);
++
++	if (!strcmp(tmp, "permissive")) {
++		new = ENFORCER_MODE_PERMISSIVE;
++	} else if (!strcmp(tmp, "enforcing")) {
++		new = ENFORCER_MODE_ENFORCING;
++	} else if (!strcmp(tmp, "lock")) {
++		new = ENFORCER_MODE_ENFORCING;
++		lock = true;
++	} else {
++		return -EINVAL;
++	}
++
++	mutex_lock(&enforcer_policy_lock);
++	if (enforcer_locked) {
++		mutex_unlock(&enforcer_policy_lock);
++		return -EPERM;
++	}
++	old = enforcer_mode;
++	WRITE_ONCE(enforcer_mode, new);
++	if (lock)
++		WRITE_ONCE(enforcer_locked, true);
++	enforcer_audit_mode_change(old, new, lock);
++	mutex_unlock(&enforcer_policy_lock);
++	pr_notice("mode %s -> %s%s\n", enforcer_mode_name(old),
++		  enforcer_mode_name(new), lock ? " (locked)" : "");
++	return count;
++}
++
++static const struct file_operations enforcer_mode_fops = {
++	.read = enforcer_mode_read,
++	.write = enforcer_mode_write,
++	.llseek = generic_file_llseek,
++};
++
++/* ---- stats ---------------------------------------------------------------- */
++
++static int enforcer_stats_show(struct seq_file *m, void *v)
++{
++	u64 checked, denied, would, suppressed = 0;
++	const struct enforcer_policy *pol;
++	u64 generation;
++	int op, cpu;
++
++	seq_printf(m, "%-16s %12s %12s %12s\n", "op", "checked", "denied",
++		   "would_deny");
++	for (op = 0; op < ENFORCER_OP_MAX; op++) {
++		checked = 0;
++		denied = 0;
++		would = 0;
++		for_each_possible_cpu(cpu) {
++			const struct enforcer_pcpu_stats *s =
++				per_cpu_ptr(&enforcer_stats, cpu);
++
++			checked += READ_ONCE(s->checked[op]);
++			denied += READ_ONCE(s->denied[op]);
++			would += READ_ONCE(s->would_deny[op]);
++		}
++		seq_printf(m, "%-16s %12llu %12llu %12llu\n",
++			   enforcer_op_name(op), checked, denied, would);
++	}
++	for_each_possible_cpu(cpu)
++		suppressed += READ_ONCE(per_cpu_ptr(&enforcer_stats, cpu)->audit_suppressed);
++
++	rcu_read_lock();
++	pol = rcu_dereference(enforcer_policy);
++	generation = pol ? pol->generation : 0;
++	rcu_read_unlock();
++
++	seq_printf(m, "audit_suppressed %llu\n", suppressed);
++	seq_printf(m, "policy_loads %lld\n",
++		   (long long)atomic64_read(&enforcer_policy_loads));
++	seq_printf(m, "policy_generation %llu\n", generation);
++	return 0;
++}
++
++static int enforcer_stats_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, enforcer_stats_show, NULL);
++}
++
++static const struct file_operations enforcer_stats_fops = {
++	.open = enforcer_stats_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++/* ---- init ------------------------------------------------------------------ */
++
++/*
++ * securityfs is registered by core_initcall(securityfs_init); fs_initcall
++ * runs later. Skip everything if the LSM was not selected at boot.
++ */
++static int __init enforcer_securityfs_init(void)
++{
++	struct dentry *dir, *d;
++
++	if (!enforcer_initialized)
++		return 0;
++
++	dir = securityfs_create_dir(ENFORCER_NAME, NULL);
++	if (IS_ERR(dir))
++		return PTR_ERR(dir);
++
++	d = securityfs_create_file("policy", 0600, dir, NULL,
++				   &enforcer_policy_fops);
++	if (IS_ERR(d))
++		goto err;
++	d = securityfs_create_file("mode", 0644, dir, NULL, &enforcer_mode_fops);
++	if (IS_ERR(d))
++		goto err;
++	d = securityfs_create_file("stats", 0444, dir, NULL,
++				   &enforcer_stats_fops);
++	if (IS_ERR(d))
++		goto err;
++	return 0;
++
++err:
++	securityfs_recursive_remove(dir);
++	pr_err("securityfs setup failed (%ld)\n", PTR_ERR(d));
++	return PTR_ERR(d);
++}
++fs_initcall(enforcer_securityfs_init);
+diff --git a/security/enforcer/policy.c b/security/enforcer/policy.c
+new file mode 100644
+index 000000000..23d410f55
+--- /dev/null
++++ b/security/enforcer/policy.c
+@@ -0,0 +1,274 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Enforcer - policy parsing, matching and RCU publication.
++ *
++ * Policy grammar (one rule per line, '#' starts a comment):
++ *
++ *   deny_exec    <absolute path>
++ *   deny_open    <absolute path>
++ *   confine      <absolute path>
++ *   deny_connect <IPv4|IPv6>[/<prefix>] [<port>]	(port 0 or absent = any)
++ *   deny_modreq  confined|all
++ *
++ * A write replaces the whole policy atomically. Paths are resolved once, at
++ * load time, in the mount namespace and with the credentials of the writer;
++ * rules then match the inode, so hard links and bind mounts cannot bypass
++ * them, while a copy of the file can (it is a different inode).
++ */
++
++#define pr_fmt(fmt) "enforcer: " fmt
++
++#include <linux/ctype.h>
++#include <linux/dcache.h>
++#include <linux/inet.h>
++#include <linux/kernel.h>
++#include <linux/namei.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <net/ipv6.h>
++
++#include "enforcer.h"
++
++struct enforcer_policy __rcu *enforcer_policy;
++/* Serializes policy/mode/lock writers; hooks never take it (they use RCU). */
++DEFINE_MUTEX(enforcer_policy_lock);
++atomic64_t enforcer_policy_loads = ATOMIC64_INIT(0);
++
++/* Runs under rcu_read_lock(): no sleeping, no allocation. */
++bool enforcer_policy_match_inode(const struct enforcer_policy *pol,
++				 enum enforcer_path_kind kind,
++				 const struct inode *inode)
++{
++	unsigned int i;
++
++	for (i = 0; i < pol->n_path[kind]; i++)
++		if (pol->path[kind][i].inode == inode)
++			return true;
++	return false;
++}
++
++/* Runs under rcu_read_lock(). */
++bool enforcer_policy_match_net(const struct enforcer_policy *pol,
++			       const struct in6_addr *addr, u16 port)
++{
++	const struct enforcer_net_rule *r;
++	unsigned int i;
++
++	for (i = 0; i < pol->n_net; i++) {
++		r = &pol->net[i];
++		if (r->port && r->port != port)
++			continue;
++		if (ipv6_prefix_equal(&r->addr, addr, r->prefixlen))
++			return true;
++	}
++	return false;
++}
++
++void enforcer_policy_free(struct enforcer_policy *pol)
++{
++	unsigned int k, i;
++
++	if (!pol)
++		return;
++	for (k = 0; k < ENFORCER_PATH_KINDS; k++)
++		for (i = 0; i < pol->n_path[k]; i++)
++			path_put(&pol->path[k][i].path);
++	kvfree(pol->text);
++	kvfree(pol);
++}
++
++static int enforcer_parse_path(struct enforcer_policy *pol,
++			       enum enforcer_path_kind kind, const char *arg,
++			       unsigned int lineno)
++{
++	struct enforcer_path_rule *r;
++	int err;
++
++	if (!arg || arg[0] != '/') {
++		pr_warn("line %u: an absolute path is required\n", lineno);
++		return -EINVAL;
++	}
++	if (pol->n_path[kind] >= ENFORCER_MAX_PATH_RULES) {
++		pr_warn("line %u: too many rules of this kind\n", lineno);
++		return -E2BIG;
++	}
++	r = &pol->path[kind][pol->n_path[kind]];
++	/* May sleep; resolved in the writer's mount namespace. */
++	err = kern_path(arg, LOOKUP_FOLLOW, &r->path);
++	if (err) {
++		pr_warn("line %u: cannot resolve '%s' (%d)\n", lineno, arg, err);
++		return err;
++	}
++	r->inode = d_backing_inode(r->path.dentry);
++	pol->n_path[kind]++;
++	return 0;
++}
++
++static int enforcer_parse_net(struct enforcer_policy *pol, char *addr,
++			      const char *portstr, unsigned int lineno)
++{
++	struct enforcer_net_rule *r;
++	char *slash;
++	u8 prefix, maxprefix;
++	bool v6;
++	u8 buf[16];
++	int err;
++
++	if (!addr) {
++		pr_warn("line %u: deny_connect needs an address\n", lineno);
++		return -EINVAL;
++	}
++	if (pol->n_net >= ENFORCER_MAX_NET_RULES) {
++		pr_warn("line %u: too many deny_connect rules\n", lineno);
++		return -E2BIG;
++	}
++	r = &pol->net[pol->n_net];
++
++	slash = strchr(addr, '/');
++	if (slash)
++		*slash++ = '\0';
++	v6 = strchr(addr, ':');
++	maxprefix = v6 ? 128 : 32;
++
++	if (v6) {
++		if (in6_pton(addr, -1, buf, -1, NULL) != 1)
++			goto bad_addr;
++		memcpy(&r->addr, buf, sizeof(r->addr));
++	} else {
++		if (in4_pton(addr, -1, buf, -1, NULL) != 1)
++			goto bad_addr;
++		ipv6_addr_set_v4mapped(*(__be32 *)buf, &r->addr);
++	}
++
++	prefix = maxprefix;
++	if (slash) {
++		err = kstrtou8(slash, 10, &prefix);
++		if (err || prefix > maxprefix) {
++			pr_warn("line %u: bad prefix length\n", lineno);
++			return -EINVAL;
++		}
++	}
++	r->prefixlen = v6 ? prefix : 96 + prefix;
++
++	r->port = 0;
++	if (portstr) {
++		err = kstrtou16(portstr, 10, &r->port);
++		if (err) {
++			pr_warn("line %u: bad port\n", lineno);
++			return -EINVAL;
++		}
++	}
++	pol->n_net++;
++	return 0;
++
++bad_addr:
++	pr_warn("line %u: bad address '%s'\n", lineno, addr);
++	return -EINVAL;
++}
++
++static int enforcer_parse_line(struct enforcer_policy *pol, char *line,
++			       unsigned int lineno)
++{
++	char *verb, *arg1, *arg2, *extra;
++
++	verb = strsep(&line, " \t");
++	if (!verb || !*verb)
++		return 0;
++	line = line ? skip_spaces(line) : NULL;
++	arg1 = line ? strsep(&line, " \t") : NULL;
++	line = line ? skip_spaces(line) : NULL;
++	arg2 = line ? strsep(&line, " \t") : NULL;
++	extra = line ? skip_spaces(line) : NULL;
++	if (arg1 && !*arg1)
++		arg1 = NULL;
++	if (arg2 && !*arg2)
++		arg2 = NULL;
++	if (extra && *extra) {
++		pr_warn("line %u: trailing garbage\n", lineno);
++		return -EINVAL;
++	}
++
++	if (!strcmp(verb, "deny_exec") && !arg2)
++		return enforcer_parse_path(pol, ENFORCER_DENY_EXEC, arg1, lineno);
++	if (!strcmp(verb, "deny_open") && !arg2)
++		return enforcer_parse_path(pol, ENFORCER_DENY_OPEN, arg1, lineno);
++	if (!strcmp(verb, "confine") && !arg2)
++		return enforcer_parse_path(pol, ENFORCER_CONFINE, arg1, lineno);
++	if (!strcmp(verb, "deny_connect"))
++		return enforcer_parse_net(pol, arg1, arg2, lineno);
++	if (!strcmp(verb, "deny_modreq") && arg1 && !arg2) {
++		if (!strcmp(arg1, "confined")) {
++			pol->modreq = ENFORCER_MODREQ_DENY_CONFINED;
++			return 0;
++		}
++		if (!strcmp(arg1, "all")) {
++			pol->modreq = ENFORCER_MODREQ_DENY_ALL;
++			return 0;
++		}
++	}
++	pr_warn("line %u: unknown or malformed rule '%s'\n", lineno, verb);
++	return -EINVAL;
++}
++
++/*
++ * Parse @text (NUL-terminated, @len bytes, owned by the caller). On success
++ * the returned policy owns a private copy of the text. May sleep.
++ */
++struct enforcer_policy *enforcer_policy_parse(char *text, size_t len)
++{
++	struct enforcer_policy *pol;
++	char *work, *cur, *line, *hash;
++	unsigned int lineno = 0;
++	int err = 0;
++
++	pol = kvzalloc(sizeof(*pol), GFP_KERNEL);
++	if (!pol)
++		return ERR_PTR(-ENOMEM);
++	pol->text = kvmemdup(text, len + 1, GFP_KERNEL);
++	work = kvmemdup(text, len + 1, GFP_KERNEL);
++	if (!pol->text || !work) {
++		err = -ENOMEM;
++		goto out;
++	}
++	pol->text_len = len;
++
++	cur = work;
++	while ((line = strsep(&cur, "\n")) != NULL) {
++		lineno++;
++		hash = strchr(line, '#');
++		if (hash)
++			*hash = '\0';
++		err = enforcer_parse_line(pol, strim(line), lineno);
++		if (err)
++			break;
++	}
++out:
++	kvfree(work);
++	if (err) {
++		enforcer_policy_free(pol);
++		return ERR_PTR(err);
++	}
++	return pol;
++}
++
++/*
++ * Publish @newpol and release the previous snapshot. Must be called with
++ * enforcer_policy_lock held. synchronize_rcu() guarantees that no hook still
++ * dereferences the old snapshot before its path references are dropped.
++ */
++int enforcer_policy_replace(struct enforcer_policy *newpol)
++{
++	struct enforcer_policy *old;
++
++	lockdep_assert_held(&enforcer_policy_lock);
++	old = rcu_dereference_protected(enforcer_policy,
++					lockdep_is_held(&enforcer_policy_lock));
++	newpol->generation = old ? old->generation + 1 : 1;
++	rcu_assign_pointer(enforcer_policy, newpol);
++	atomic64_inc(&enforcer_policy_loads);
++	if (old) {
++		synchronize_rcu();
++		enforcer_policy_free(old);
++	}
++	return 0;
++}
+-- 
+2.54.0
+

@@ -1,0 +1,96 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+#
+# labs/common/vagrant/Vagrantfile — OPTIONAL alternative to labs/common/vm/create-vm.sh,
+# for people who already run Vagrant with the vagrant-libvirt provider.
+#
+#   vagrant plugin install vagrant-libvirt        # once
+#   LKS_DISTRO=debian13 vagrant up --provider=libvirt
+#   vagrant ssh
+#   vagrant destroy -f
+#
+# LKS_DISTRO: debian13 | ubuntu2404 | fedora | rocky9 | rocky10   (default debian13)
+# LKS_MEMORY (MiB, default 4096), LKS_CPUS (default 2),
+# LKS_UEFI=1 (OVMF via the documented `loader` option), LKS_TPM=1 (swtpm emulator through
+# libvirt). Secure Boot is NOT wired here: vagrant-libvirt documents no Secure Boot option
+# (https://vagrant-libvirt.github.io/vagrant-libvirt/configuration.html, checked 2026-12-10);
+# use create-vm.sh --secure-boot instead.
+#
+# Box names were checked on the HashiCorp Vagrant registry (vagrantcloud.com API v2)
+# on 2026-12-10; each provides a "libvirt" provider:
+#   debian/trixie64          official Debian box (libvirt only), 13.20260519.1
+#   cloud-image/ubuntu-24.04 built from the Ubuntu cloud image (libvirt, qemu, virtualbox)
+#   rockylinux/9             official Rocky box (libvirt, virtualbox, vmware_desktop)
+#   cloud-image/rocky-10     built from the Rocky 10 GenericCloud image (libvirt, qemu, virtualbox)
+# Fedora publishes its Vagrant box on its own mirrors, not on the registry:
+#   https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/
+#     Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.x86_64.vagrant.libvirt.box
+#   (its SHA256 is in Fedora-Cloud-45-1.4-x86_64-CHECKSUM, signed by the Fedora 45 key).
+#
+# Note on privileges: vagrant-libvirt normally talks to qemu:///system, i.e. the
+# system libvirtd, which is a privileged daemon (your user must be in the "libvirt"
+# group). create-vm.sh does not need that. Both keep the lab off the host itself.
+
+DISTROS = {
+  "debian13"   => { box: "debian/trixie64" },
+  "ubuntu2404" => { box: "cloud-image/ubuntu-24.04" },
+  "fedora"     => {
+    box: "lks/fedora-45-cloud-base",
+    box_url: "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/" \
+             "Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.x86_64.vagrant.libvirt.box",
+    box_checksum: "9eb98dd1f3459a76415893a710168ad71eb03cbd08fbc3482f24fefa8f97be31",
+  },
+  "rocky9"     => { box: "rockylinux/9" },
+  "rocky10"    => { box: "cloud-image/rocky-10" },
+}.freeze
+
+distro = ENV.fetch("LKS_DISTRO", "debian13")
+spec = DISTROS.fetch(distro) do
+  abort "LKS_DISTRO must be one of: #{DISTROS.keys.join(', ')} (got #{distro})"
+end
+memory      = Integer(ENV.fetch("LKS_MEMORY", "4096"))
+cpus        = Integer(ENV.fetch("LKS_CPUS", "2"))
+secure_boot = ENV["LKS_SECURE_BOOT"] == "1"
+uefi        = secure_boot || ENV["LKS_UEFI"] == "1"
+tpm         = ENV["LKS_TPM"] == "1"
+
+Vagrant.configure("2") do |config|
+  config.vm.box = spec[:box]
+  if spec[:box_url]
+    config.vm.box_url = spec[:box_url]
+    config.vm.box_download_checksum = spec[:box_checksum]
+    config.vm.box_download_checksum_type = "sha256"
+  end
+  config.vm.hostname = "lks-#{distro}"
+
+  # Labs are copied in explicitly; do not share the host repository read-write.
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  config.vm.provider :libvirt do |lv|
+    lv.memory = memory
+    lv.cpus = cpus
+    lv.cpu_mode = "host-passthrough"
+    lv.machine_type = "q35"
+    if uefi
+      # vagrant-libvirt documents `loader` (path to a UEFI loader); it has no documented
+      # Secure Boot switch. LKS_OVMF_CODE defaults to the Debian/Ubuntu path; Fedora/RHEL:
+      # /usr/share/edk2/ovmf/OVMF_CODE.fd, Arch: /usr/share/edk2/x64/OVMF_CODE.4m.fd.
+      lv.loader = ENV.fetch("LKS_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd")
+      if secure_boot
+        warn "LKS_SECURE_BOOT=1: vagrant-libvirt has no documented Secure Boot option " \
+             "[UNVERIFIED]; use labs/common/vm/create-vm.sh --secure-boot for labs 8, 9 and 21."
+      end
+    end
+    if tpm
+      lv.tpm_model = "tpm-crb"
+      lv.tpm_type = "emulator"
+      lv.tpm_version = "2.0"
+    end
+  end
+
+  # Same in-guest contract as create-vm.sh: a marker file for humans and scripts.
+  config.vm.provision "shell", privileged: true, inline: <<-SHELL
+    set -eu
+    printf '%s\\n' "This machine is a disposable Linux Kernel Security lab VM (Vagrant)." > /etc/lks-lab-vm
+  SHELL
+end

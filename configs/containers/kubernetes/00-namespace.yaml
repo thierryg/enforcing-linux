@@ -1,0 +1,13 @@
+# 00-namespace.yaml - namespace enforcing the "restricted" Pod Security Standard
+# through the built-in Pod Security Admission controller (stable since v1.25).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hardened-app
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest

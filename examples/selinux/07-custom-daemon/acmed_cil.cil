@@ -1,0 +1,56 @@
+; acmed_cil.cil — the core of acmed.te written directly in CIL.
+; CIL is the intermediate language that every module is compiled into
+; since libsemanage 2.4 (2015); refpolicy .te modules are converted to
+; CIL by the HLL converter on install. Writing CIL directly avoids m4
+; but loses the refpolicy interface library, so every external type is
+; referenced by name and must exist in the loaded policy.
+;
+; Install (instead of acmed.pp, never both — they declare the same names
+; under different prefixes so they would not conflict, but would confuse):
+;   semodule -i acmed_cil.cil        [LAB ONLY] [ROOT REQUIRED]
+
+(type acmec_t)
+(type acmec_exec_t)
+(type acmec_conf_t)
+(type acmec_var_lib_t)
+(type acmec_port_t)
+
+(roletype system_r acmec_t)
+; object types must be associated with object_r, or file contexts using
+; them fail validation ("Type ... is invalid for role object_r")
+(roletype object_r acmec_exec_t)
+(roletype object_r acmec_conf_t)
+(roletype object_r acmec_var_lib_t)
+(roletype object_r acmec_port_t)
+
+; domain / file / port attributes used by the base policy
+(typeattributeset domain (acmec_t))
+(typeattributeset file_type (acmec_exec_t acmec_conf_t acmec_var_lib_t))
+(typeattributeset exec_type (acmec_exec_t))
+(typeattributeset port_type (acmec_port_t))
+
+; systemd (init_t) starts /usr/sbin/acmec -> acmec_t
+(allow init_t acmec_exec_t (file (getattr open read execute map)))
+(allow init_t acmec_t (process (transition)))
+(allow acmec_t acmec_exec_t (file (entrypoint getattr open read execute map)))
+(typetransition init_t acmec_exec_t process acmec_t)
+(allow acmec_t init_t (fd (use)))
+(allow acmec_t init_t (process (sigchld)))
+; NoNewPrivileges=yes in the unit: see acmed.te for why this is needed
+(allow init_t acmec_t (process2 (nnp_transition nosuid_transition)))
+
+(allow acmec_t self (process (signal sigchld signull getsched)))
+(allow acmec_t self (fifo_file (getattr open read write append ioctl lock)))
+(allow acmec_t self (tcp_socket (create bind listen accept getattr setopt getopt read write shutdown)))
+
+(allow acmec_t acmec_conf_t (dir (getattr search open read)))
+(allow acmec_t acmec_conf_t (file (getattr open read)))
+(allow acmec_t acmec_var_lib_t (dir (getattr search open read write add_name remove_name)))
+(allow acmec_t acmec_var_lib_t (file (getattr open read write append create unlink rename setattr)))
+
+(allow acmec_t acmec_port_t (tcp_socket (name_bind)))
+(allow acmec_t node_t (tcp_socket (node_bind)))
+
+(filecon "/usr/sbin/acmec" file (system_u object_r acmec_exec_t ((s0) (s0))))
+(filecon "/etc/acmec(/.*)?" any (system_u object_r acmec_conf_t ((s0) (s0))))
+(filecon "/var/lib/acmec(/.*)?" any (system_u object_r acmec_var_lib_t ((s0) (s0))))

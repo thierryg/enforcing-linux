@@ -1,0 +1,256 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture E -- network firewall and gateway
+# Linux Kernel Security & System Hardening, docs/23-reference-architectures/23.E-firewall-gateway.md
+#
+# Zones: WAN (Internet), LAN (users), DMZ (published servers), MGMT (out-of-band
+# management VLAN). IPv4 is NATed to the WAN address; IPv6 is routed without NAT.
+# Every chain is default-deny, including the gateway's own output.
+#
+# Validate without root (nothing is applied to the host):
+#   unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Install: see README.md in this directory.
+#
+# Addresses below are placeholders from RFC 5737 / RFC 3849 documentation ranges.
+# Replace them, then also add the documentation ranges to the bogon sets.
+
+flush ruleset
+
+define WAN  = "wan0"
+define LAN  = "lan0"
+define DMZ  = "dmz0"
+define MGMT = "mgmt0"
+
+define LAN_V4  = 10.10.0.0/16
+define DMZ_V4  = 10.20.0.0/24
+define MGMT_V4 = 10.99.0.0/24
+define LAN_V6  = 2001:db8:100:10::/64
+define DMZ_V6  = 2001:db8:100:20::/64
+define MGMT_V6 = 2001:db8:100:99::/64
+
+# Published DMZ services
+define WEB_V4  = 10.20.0.10
+define WEB_V6  = 2001:db8:100:20::10
+define SMTP_V4 = 10.20.0.25
+define SMTP_V6 = 2001:db8:100:20::25
+
+# What the gateway itself may talk to upstream
+define UPSTREAM_DNS_V4 = { 192.0.2.53, 192.0.2.54 }
+define UPSTREAM_DNS_V6 = { 2001:db8:ffff::53 }
+define LOG_COLLECTOR   = 10.99.0.20
+
+table inet lks_gw {
+
+	# Source addresses that must never arrive from the Internet (RFC 6890 et al.).
+	# Documentation ranges are left out only because this file uses them as placeholders.
+	set bogons_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+			     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
+			     192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+			     # add after replacing placeholders: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
+	}
+
+	set bogons_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::/128, ::1/128, ::ffff:0:0/96, 100::/64,
+			     fc00::/7, fec0::/10, ff00::/8 }
+			     # add after replacing placeholders: 2001:db8::/32
+	}
+
+	# DMZ servers may only reach these update mirrors over HTTP(S).
+	set dmz_egress_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 203.0.113.80/28 }
+	}
+
+	# Per-source state for SYN and SSH rate limiting (entries expire).
+	set syn_flood_v4 { type ipv4_addr; flags dynamic, timeout; timeout 1m; size 65536; }
+	set syn_flood_v6 { type ipv6_addr; flags dynamic, timeout; timeout 1m; size 65536; }
+	set ssh_mgmt_v4  { type ipv4_addr; flags dynamic, timeout; timeout 5m; size 1024; }
+	set ssh_mgmt_v6  { type ipv6_addr; flags dynamic, timeout; timeout 5m; size 1024; }
+
+	# Optional hardware/software fast path for established flows (requires the
+	# devices to exist at load time; see the architecture document, section 5).
+	# flowtable ft {
+	#	hook ingress priority filter
+	#	devices = { wan0, lan0, dmz0 }
+	# }
+
+	# ------------------------------------------------------------------ prerouting
+	# Priority raw (-300): runs before conntrack, so junk never creates state.
+	chain prerouting_raw {
+		type filter hook prerouting priority raw; policy accept;
+
+		iif "lo" accept
+		iifname $WAN ip saddr @bogons_v4 counter drop
+		iifname $WAN ip6 saddr @bogons_v6 counter drop
+		iifname != $WAN ip saddr != { $LAN_V4, $DMZ_V4, $MGMT_V4, 0.0.0.0 } counter drop
+
+		# Impossible TCP flag combinations (scans, stack fingerprinting).
+		tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter drop
+		tcp flags & (fin|syn) == fin|syn counter drop
+		tcp flags & (syn|rst) == syn|rst counter drop
+		tcp flags & (fin|rst) == fin|rst counter drop
+
+		# Neighbor discovery and DHCPv4 discovery (source ::/0.0.0.0) bypass the RPF check.
+		meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld2-listener-report } accept
+		ip saddr 0.0.0.0 udp sport 68 udp dport 67 accept
+
+		# Strict reverse-path check for both families (anti-spoofing per interface).
+		fib saddr . iif oif missing counter drop
+	}
+
+	# ----------------------------------------------------------------- input (to gateway)
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ct state vmap { invalid : drop, established : accept, related : accept }
+
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld2-listener-report } accept
+		meta l4proto icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+		icmp type echo-request limit rate 10/second accept
+		icmpv6 type echo-request limit rate 10/second accept
+
+		iifname vmap { $WAN : jump in_wan, $LAN : jump in_lan, $DMZ : jump in_dmz, $MGMT : jump in_mgmt }
+
+		limit rate 10/minute burst 20 packets log prefix "lks-E in-drop: " level info
+	}
+
+	chain in_wan {
+		udp sport 67 udp dport 68 accept                          # DHCPv4 lease from the ISP
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept    # DHCPv6-PD from the ISP
+	}
+
+	chain in_lan {
+		udp dport { 67, 547 } accept                              # DHCPv4 / DHCPv6 server
+		meta l4proto { tcp, udp } th dport 53 accept              # recursive resolver
+		udp dport 123 accept                                      # NTP server
+	}
+
+	chain in_dmz {
+		meta l4proto { tcp, udp } th dport 53 accept
+		udp dport 123 accept
+	}
+
+	chain in_mgmt {
+		# SSH only from the management VLAN, and at most 5 new connections per minute per source.
+		tcp dport 22 ct state new add @ssh_mgmt_v4 { ip saddr limit rate over 5/minute } counter drop
+		tcp dport 22 ct state new add @ssh_mgmt_v6 { ip6 saddr limit rate over 5/minute } counter drop
+		ip saddr $MGMT_V4 tcp dport 22 accept
+		ip6 saddr $MGMT_V6 tcp dport 22 accept
+		ip saddr $MGMT_V4 tcp dport 9100 accept                   # node_exporter scrape
+		ip protocol vrrp ip daddr 224.0.0.18 accept               # keepalived peer (HA pair)
+		udp dport 3780 accept                                     # conntrackd sync (HA pair)
+	}
+
+	# --------------------------------------------------------------- forward (transit)
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+
+		# meta l4proto { tcp, udp } flow add @ft                 # enable with the flowtable
+		ct state vmap { invalid : drop, established : accept, related : accept }
+
+		# Clamp MSS to the path MTU (PPPoE, tunnels) on new connections.
+		tcp flags syn tcp option maxseg size set rt mtu
+
+		# Transit ICMPv6 required by RFC 4890 (PMTUD must work for IPv6).
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request } accept
+
+		iifname . oifname vmap {
+			$LAN  . $WAN : jump lan_to_wan,
+			$LAN  . $DMZ : jump lan_to_dmz,
+			$WAN  . $DMZ : jump wan_to_dmz,
+			$DMZ  . $WAN : jump dmz_to_wan,
+			$MGMT . $LAN : jump mgmt_to_any,
+			$MGMT . $DMZ : jump mgmt_to_any
+		}
+
+		limit rate 10/minute burst 20 packets log prefix "lks-E fwd-drop: " level info
+	}
+
+	chain lan_to_wan {
+		# Egress policy for users: DNS only through the gateway resolver, no direct SMTP,
+		# no SMB/NetBIOS to the Internet; everything else allowed.
+		meta l4proto { tcp, udp } th dport { 53, 853 } counter reject with icmpx type admin-prohibited
+		tcp dport { 25, 135, 139, 445 } counter reject with icmpx type admin-prohibited
+		udp dport { 137, 138 } counter drop
+		accept
+	}
+
+	chain lan_to_dmz {
+		tcp dport { 80, 443, 587, 993 } accept
+	}
+
+	chain wan_to_dmz {
+		# SYN flood guard: more than 50 new connections/s from one source are dropped.
+		tcp flags syn add @syn_flood_v4 { ip saddr limit rate over 50/second burst 100 packets } counter drop
+		tcp flags syn add @syn_flood_v6 { ip6 saddr limit rate over 50/second burst 100 packets } counter drop
+
+		# IPv4 arrives through DNAT (table ip lks_nat); only DNATed flows are accepted.
+		ct status dnat ip daddr $WEB_V4 tcp dport { 80, 443 } accept
+		ct status dnat ip daddr $SMTP_V4 tcp dport 25 accept
+		# IPv6 is routed to the server address directly, no NAT.
+		ip6 daddr $WEB_V6 tcp dport { 80, 443 } accept
+		ip6 daddr $SMTP_V6 tcp dport 25 accept
+	}
+
+	chain dmz_to_wan {
+		# Published servers initiate almost nothing: mail relay out, updates from mirrors.
+		ip saddr $SMTP_V4 tcp dport 25 accept
+		ip6 saddr $SMTP_V6 tcp dport 25 accept
+		ip daddr @dmz_egress_v4 tcp dport { 80, 443 } accept
+		limit rate 10/minute log prefix "lks-E dmz-egress: " level warn
+		reject with icmpx type admin-prohibited
+	}
+
+	chain mgmt_to_any {
+		tcp dport { 22, 443, 9100 } accept
+	}
+
+	# ------------------------------------------------------------- output (from gateway)
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oif "lo" accept
+		ct state vmap { invalid : drop, established : accept, related : accept }
+		meta l4proto { icmp, ipv6-icmp } accept
+
+		# Resolver forwarding and time sync upstream.
+		oifname $WAN ip daddr $UPSTREAM_DNS_V4 meta l4proto { tcp, udp } th dport { 53, 853 } accept
+		oifname $WAN ip6 daddr $UPSTREAM_DNS_V6 meta l4proto { tcp, udp } th dport { 53, 853 } accept
+		oifname $WAN udp dport 123 accept
+		# Package updates (signature-checked by the package manager).
+		oifname $WAN tcp dport { 80, 443 } accept
+		# DHCP client on WAN, DHCP server replies on internal zones.
+		oifname $WAN udp sport 68 udp dport 67 accept
+		oifname $WAN udp sport 546 udp dport 547 accept
+		oifname { $LAN, $DMZ } udp sport 67 udp dport 68 accept
+		oifname { $LAN, $DMZ } udp sport 547 udp dport 546 accept
+		# Logs to the collector over TLS, HA protocols on the management VLAN.
+		oifname $MGMT ip daddr $LOG_COLLECTOR tcp dport 6514 accept
+		oifname $MGMT ip protocol vrrp ip daddr 224.0.0.18 accept
+		oifname $MGMT udp dport 3780 accept
+
+		limit rate 10/minute burst 20 packets log prefix "lks-E out-reject: " level warn
+		reject with icmpx type admin-prohibited
+	}
+}
+
+# IPv4 only: NAT is a compatibility mechanism, not a security control.
+table ip lks_nat {
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname $WAN tcp dport { 80, 443 } dnat to $WEB_V4
+		iifname $WAN tcp dport 25 dnat to $SMTP_V4
+	}
+
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		# Use "snat to <static WAN address>" instead of masquerade with a static address.
+		oifname $WAN ip saddr { $LAN_V4, $DMZ_V4 } masquerade
+	}
+}

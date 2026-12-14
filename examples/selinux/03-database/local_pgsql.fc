@@ -1,0 +1,8 @@
+# Relocated cluster: reuse the distribution types so postgresql_t is unaffected.
+/srv/pgsql/data(/.*)?		gen_context(system_u:object_r:postgresql_db_t,s0)
+/srv/pgsql/wal(/.*)?		gen_context(system_u:object_r:postgresql_db_t,s0)
+/srv/pgsql/log(/.*)?		gen_context(system_u:object_r:postgresql_log_t,s0)
+
+# Backup job.
+/usr/local/sbin/pg-nightly-dump	--	gen_context(system_u:object_r:pgbackup_exec_t,s0)
+/srv/backup/pgsql(/.*)?			gen_context(system_u:object_r:pgbackup_data_t,s0)

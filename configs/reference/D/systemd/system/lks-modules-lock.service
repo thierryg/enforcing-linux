@@ -1,0 +1,21 @@
+# /etc/systemd/system/lks-modules-lock.service  -- see systemd.service(5), sysctl(8)
+# LKS reference architecture D: forbid module loading and unloading once the
+# system is up. kernel.modules_disabled is one-way: only a reboot clears it.
+# Everything that autoloads modules must have run first: udev coldplug, the
+# nftables ruleset (nft_* expression modules), storage, network and crypto.
+# List any module needed later (filesystems mounted on demand, USB HSM drivers,
+# AF_ALG/IPsec algorithms) in /etc/modules-load.d/ so it is loaded before this unit.
+# Enable: systemctl enable lks-modules-lock.service   [LAB ONLY until tested]
+[Unit]
+Description=LKS: disable kernel module loading until reboot
+After=systemd-modules-load.service systemd-udev-trigger.service nftables.service network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathExists=/proc/sys/kernel/modules_disabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/sysctl -w kernel.modules_disabled=1
+
+[Install]
+WantedBy=multi-user.target

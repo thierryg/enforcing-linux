@@ -1,0 +1,215 @@
+#!/usr/sbin/nft -f
+# =============================================================================
+# 03-router — two-interface SOHO / branch router, dual-stack
+#   LAN (lan0) <-> router <-> WAN (wan0, ISP)
+# -----------------------------------------------------------------------------
+# Threat model: Internet scanning and floods against the router itself and
+# the LAN, spoofed/bogon sources from the ISP side, LAN hosts spoofing
+# addresses (BCP 38 egress), rogue IPv6 RAs from the LAN, and router
+# management exposed to the WAN.
+#
+# Features: IPv4 masquerade, routed IPv6 (no NAT), flowtable fast path for
+# established TCP/UDP flows, strict RPF on both families, bogon filtering,
+# SYNPROXY for the WAN-exposed management service, RFC 4890 transit +
+# local ICMPv6 handling, explicit FTP helper assignment.
+#
+# Requires: nftables >= 0.9.3, kernel >= 5.3 (flowtable + inet nat >= 5.2).
+# Validated: nftables 1.0.2, Linux 6.8. Sysctls: net.ipv4.ip_forward=1,
+# net.ipv6.conf.all.forwarding=1, net.ipv6.conf.wan0.accept_ra=2 (if the ISP
+# assigns via SLAAC/RA), nf_conntrack_tcp_loose=0, tcp_syncookies=1.
+# =============================================================================
+
+flush ruleset
+
+# ---- Variables to adapt -----------------------------------------------------
+define WAN_IF   = "wan0"
+define LAN_IF   = "lan0"
+define LAN_NET4 = 192.168.10.0/24
+define LAN_NET6 = 2001:db8:10::/64          # delegated prefix (RFC 3849 doc)
+define MGMT_WAN4 = { 192.0.2.0/28 }          # remote admins allowed on WAN SSH
+define MGMT_WAN6 = { 2001:db8:a::/64 }
+
+table inet filter {
+
+    # Fast path: after the first packets of a TCP/UDP flow are accepted by
+    # the forward chain, subsequent packets are forwarded from the ingress
+    # hook, bypassing the IP stack (and the forward chain!). Hardware offload
+    # needs "flags offload;" and a NIC/driver that supports it.
+    flowtable ft {
+        hook ingress priority filter
+        devices = { $WAN_IF, $LAN_IF }
+    }
+
+    # Explicit conntrack helper — never rely on automatic helper assignment
+    # (nf_conntrack_helper=0 is the default since 4.7; CVE-class issues with
+    # helpers opening arbitrary expectations). Only for traffic we choose.
+    ct helper ftp-std {
+        type "ftp" protocol tcp
+        l3proto inet
+    }
+
+    set bogons4 {
+        type ipv4_addr; flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+                     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24,
+                     192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15,
+                     198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3 }
+        # NOTE: drop 10/8 and 100.64/10 from this set if your ISP hands you
+        # an RFC 1918 or CGNAT WAN address (common on LTE/CGNAT links).
+    }
+    set bogons6 {
+        type ipv6_addr; flags interval
+        elements = { ::/128, ::1/128, ::ffff:0:0/96, 100::/64,
+                     2001:db8::/32, fc00::/7, fec0::/10, ff00::/8 }
+    }
+
+    set ssh_meter4 { type ipv4_addr; flags dynamic, timeout; timeout 1m; size 8192; }
+    set ssh_meter6 { type ipv6_addr; flags dynamic, timeout; timeout 1m; size 8192; }
+
+    # ---- RAW prerouting ------------------------------------------------------
+    chain pre_raw {
+        type filter hook prerouting priority raw; policy accept;
+
+        udp sport 67 udp dport 68 accept               # DHCPv4 on WAN
+        ip6 saddr :: meta l4proto ipv6-icmp accept      # DAD / MLDv2
+
+        iifname $WAN_IF ip  saddr @bogons4 counter drop
+        iifname $WAN_IF ip6 saddr @bogons6 counter drop
+        # Our own LAN prefixes must never arrive from the WAN.
+        iifname $WAN_IF ip  saddr $LAN_NET4 counter drop
+        iifname $WAN_IF ip6 saddr $LAN_NET6 counter drop
+
+        # Strict RPF for forwarded and local traffic (BCP 38 on LAN ingress:
+        # a LAN host cannot source anything outside LAN_NET4/LAN_NET6).
+        # With asymmetric/multihomed routing use "fib saddr oif missing"
+        # (loose mode) instead.
+        fib saddr . iif oif missing counter drop
+
+        # SSH management on WAN is SYNPROXY-protected.
+        iifname $WAN_IF tcp dport 22 tcp flags & (fin|syn|rst|ack) == syn notrack
+    }
+
+    # ---- INPUT (traffic to the router itself) ---------------------------------
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iif lo accept
+        ip  daddr 127.0.0.0/8 counter drop
+        ip6 daddr ::1 counter drop
+
+        iifname $WAN_IF tcp dport 22 ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        meta l4proto icmp      jump icmp_in
+        meta l4proto ipv6-icmp jump icmpv6_in
+
+        iifname vmap { $LAN_IF : jump lan_in, $WAN_IF : jump wan_in }
+
+        limit rate 10/minute burst 20 packets log prefix "nft:rtr:in:drop " level info
+        counter
+    }
+
+    chain lan_in {
+        # Services the router provides to the LAN.
+        udp dport { 53, 67, 123, 547 } accept       # DNS, DHCPv4, NTP, DHCPv6 server
+        tcp dport { 22, 53 } accept                  # SSH, DNS over TCP
+        meta pkttype { broadcast, multicast } drop
+        reject with icmpx type admin-prohibited      # fail fast for LAN clients
+    }
+
+    chain wan_in {
+        # DHCPv6-PD client replies from the ISP's link-local servers.
+        ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+        # Remote management, per-source rate limited.
+        ip  saddr $MGMT_WAN4 tcp dport 22 ct state new update @ssh_meter4 { ip saddr limit rate 4/minute burst 4 packets } accept
+        ip6 saddr $MGMT_WAN6 tcp dport 22 ct state new update @ssh_meter6 { ip6 saddr limit rate 4/minute burst 4 packets } accept
+        # Silent drop for everything else on the WAN (no reject = no
+        # reflection/amplification and less fingerprinting).
+    }
+
+    chain icmp_in {
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 10/second burst 20 packets accept
+        counter drop
+    }
+
+    chain icmpv6_in {                       # RFC 4890 §4.4 (local)
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        # Router Solicitations only from the LAN; RAs only from the WAN
+        # (upstream router). Both must have hop limit 255.
+        iifname $LAN_IF icmpv6 type nd-router-solicit ip6 hoplimit 255 accept
+        iifname $WAN_IF icmpv6 type nd-router-advert  ip6 hoplimit 255 accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, ind-neighbor-solicit, ind-neighbor-advert, 148, 149 } ip6 hoplimit 255 accept
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report, 151, 152, 153 } ip6 saddr fe80::/10 accept
+        icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+        counter drop                         # redirect (137), node info (139/140), rest
+    }
+
+    # ---- FORWARD ----------------------------------------------------------------
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        # Offload established TCP/UDP flows (only reached for accepted flows,
+        # because "flow add" needs a conntrack entry in ESTABLISHED state;
+        # the first packets still traverse the whole chain).
+        meta l4proto { tcp, udp } flow add @ft
+
+        ct state vmap { invalid : drop, established : accept, related : accept }
+
+        # Transit ICMPv6, RFC 4890 §4.3.1 (must not drop) / §4.3.2.
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmpv6 type { echo-request, echo-reply } limit rate 50/second burst 100 packets accept
+        # §4.3.3/4.3.5: ND, MLD, redirect, router renumbering (138), node
+        # information (139/140) are link-local and must never be forwarded.
+        meta l4proto ipv6-icmp counter drop
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        icmp type echo-request limit rate 50/second burst 100 packets accept
+
+        # LAN -> WAN: allowed (outbound policy lives on 04-gateway).
+        iifname $LAN_IF oifname $WAN_IF ct state new jump lan_out
+
+        # Port forwards (DNAT) are accepted here only if NAT created them.
+        ct status dnat accept
+
+        limit rate 10/minute burst 20 packets log prefix "nft:rtr:fwd:drop " level info
+        counter
+    }
+
+    chain lan_out {
+        # Assign helpers explicitly for active FTP towards the Internet.
+        tcp dport 21 ct helper set "ftp-std"
+        # Block well-known abuse from LAN (direct SMTP, NetBIOS/SMB leaks).
+        tcp dport { 25, 135, 137-139, 445 } reject with tcp reset
+        udp dport { 137, 138 } reject
+        accept
+    }
+
+    # ---- NAT ----------------------------------------------------------------------
+    chain nat_pre {
+        type nat hook prerouting priority dstnat; policy accept;
+        # Example port forward (disabled): WAN tcp/8443 -> LAN 192.168.10.20:443
+        # iifname $WAN_IF tcp dport 8443 dnat ip to 192.168.10.20:443
+    }
+
+    chain nat_post {
+        type nat hook postrouting priority srcnat; policy accept;
+        # IPv4 only: masquerade the LAN behind the WAN address (use "snat ip
+        # to <static>" with a static WAN address: cheaper, survives renumbers
+        # differently). IPv6 stays routed (end-to-end); see NPTv6 (RFC 6296)
+        # only if strictly required.
+        oifname $WAN_IF ip saddr $LAN_NET4 masquerade
+    }
+
+    # ---- OUTPUT (router-originated) ---------------------------------------------
+    chain output {
+        type filter hook output priority filter; policy accept;
+        # A router originates DNS, NTP, DHCP, RA, package updates — keep it
+        # permissive but never let it source spoofed packets.
+        # SYNPROXY: the SYN it replays towards the local sshd carries the
+        # CLIENT's source address and leaves via lo — exempt lo first.
+        oif lo accept
+        ct state untracked tcp sport 22 accept     # SYNPROXY SYN-ACK replies
+        fib saddr type != local ip saddr != 0.0.0.0 counter drop
+        fib saddr type != local ip6 saddr != :: counter drop
+    }
+}

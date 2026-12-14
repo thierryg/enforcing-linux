@@ -1,0 +1,14 @@
+# /etc/systemd/system/lks-demo.service -- lab 16 BASELINE (deliberately unhardened)
+# A tiny static HTTP server on 127.0.0.1:8016, as typically shipped by a
+# developer: runs as root, sees the whole filesystem, all capabilities.
+[Unit]
+Description=LKS lab 16 demo HTTP server (baseline)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m http.server --bind 127.0.0.1 --directory /srv/lks-demo 8016
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

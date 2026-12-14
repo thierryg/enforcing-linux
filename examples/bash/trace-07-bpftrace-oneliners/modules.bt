@@ -1,0 +1,21 @@
+#!/usr/bin/env bpftrace
+/*
+ * modules.bt — module loads (with taint flags) and autoload requests.
+ */
+tracepoint:module:module_load
+{
+	printf("LOAD    %-20s taints=0x%x by %s pid=%d uid=%d\n",
+	       str(args->name), args->taints, comm, pid, uid);
+}
+
+tracepoint:module:module_request
+{
+	printf("REQUEST %-20s by %s pid=%d uid=%d (request_module autoload)\n",
+	       str(args->name), comm, pid, uid);
+}
+
+tracepoint:syscalls:sys_enter_finit_module,
+tracepoint:syscalls:sys_enter_init_module
+{
+	printf("ATTEMPT %s by %s pid=%d uid=%d\n", probe, comm, pid, uid);
+}

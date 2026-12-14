@@ -1,0 +1,94 @@
+# AppArmor profile for Apache httpd 2.4 with mod_apparmor hats
+# Target: Debian/Ubuntu apache2 2.4.x (paths: /usr/sbin/apache2, /etc/apache2)
+#         For RHEL-like httpd paths see README (SELinux is the default there).
+# Policy ABI: AppArmor 3.0
+#
+# mod_apparmor (package libapache2-mod-apparmor on Debian/Ubuntu) calls
+# aa_change_hat() around each request. Each request runs in:
+#   1. the hat named in "AADefaultHatName" / "AAHatName" for the vhost or
+#      <Location>, else
+#   2. a hat named after the request URI, else
+#   3. the "DEFAULT_URI" hat;
+# then mod_apparmor returns to the parent with the magic token
+# ("HANDLING_UNTRUSTED_INPUT" hat is used while parsing the request line).
+#
+# [LAB ONLY] apparmor_parser -r usr.sbin.apache2   [ROOT REQUIRED: policy load]
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+profile apache2 /usr/sbin/apache2 flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+  include <abstractions/apache2-common>
+
+  capability dac_override,
+  capability kill,
+  capability net_bind_service,
+  capability setgid,
+  capability setuid,
+  capability sys_tty_config,
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+
+  signal (send) set=(term, kill, usr1, hup) peer=apache2//*,
+  signal (send, receive) peer=apache2,
+  signal (receive) peer=unconfined,
+
+  /usr/sbin/apache2 mr,
+  /usr/lib/apache2/modules/*.so mr,
+  /usr/share/apache2/** r,
+  /etc/apache2/ r,
+  /etc/apache2/** r,
+  /etc/mime.types r,
+  /etc/ssl/private/*.key r,
+  /var/log/apache2/ r,
+  /var/log/apache2/*.log w,
+  /run/apache2/ rw,
+  /run/apache2/** rwk,
+  /run/lock/apache2/ rw,
+  /run/lock/apache2/** rwk,
+  /var/cache/apache2/** rwk,
+  @{PROC}/@{pid}/fd/ r,
+  /dev/urandom r,
+
+  # the parent may only switch into its own hats
+  ^HANDLING_UNTRUSTED_INPUT {
+    include <abstractions/base>
+    /var/log/apache2/*.log w,
+  }
+
+  ^DEFAULT_URI {
+    include <abstractions/base>
+    include <abstractions/nameservice>
+    /var/www/html/ r,
+    /var/www/html/** r,
+    /var/log/apache2/*.log w,
+    deny /var/www/** wl,
+  }
+
+  # vhost "app.example.org": AADefaultHatName app_example_org
+  ^app_example_org {
+    include <abstractions/base>
+    include <abstractions/nameservice>
+    include <abstractions/php>
+    /srv/app/public/ r,
+    /srv/app/public/** r,
+    /srv/app/storage/ r,
+    owner /srv/app/storage/** rwk,
+    /var/log/apache2/*.log w,
+    network inet stream,              # DB connection
+    /run/postgresql/.s.PGSQL.5432 rw, # or a UNIX-socket DB
+    deny /srv/app/public/** wl,
+    deny /{usr/,}bin/** x,
+  }
+
+  include if exists <local/usr.sbin.apache2>
+}

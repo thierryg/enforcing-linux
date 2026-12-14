@@ -1,0 +1,96 @@
+## <summary>Policy for the acmed example daemon.</summary>
+
+########################################
+## <summary>
+##	Execute acmed in the acmed domain.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed to transition.
+##	</summary>
+## </param>
+#
+interface(`acmed_domtrans',`
+	gen_require(`
+		type acmed_t, acmed_exec_t;
+	')
+
+	corecmd_search_bin($1)
+	domtrans_pattern($1, acmed_exec_t, acmed_t)
+')
+
+########################################
+## <summary>
+##	Read acmed configuration files.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`acmed_read_config',`
+	gen_require(`
+		type acmed_conf_t;
+	')
+
+	files_search_etc($1)
+	list_dirs_pattern($1, acmed_conf_t, acmed_conf_t)
+	read_files_pattern($1, acmed_conf_t, acmed_conf_t)
+')
+
+########################################
+## <summary>
+##	Connect to acmed over its UNIX control socket.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`acmed_stream_connect',`
+	gen_require(`
+		type acmed_t, acmed_runtime_t;
+	')
+
+	stream_connect_pattern($1, acmed_runtime_t, acmed_runtime_t, acmed_t)
+')
+
+########################################
+## <summary>
+##	All of the rules required to
+##	administrate an acmed environment.
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+## <param name="role">
+##	<summary>
+##	Role allowed access.
+##	</summary>
+## </param>
+## <rolecap/>
+#
+interface(`acmed_admin',`
+	gen_require(`
+		type acmed_t, acmed_conf_t, acmed_var_lib_t;
+		type acmed_log_t, acmed_runtime_t;
+	')
+
+	allow $1 acmed_t:process { ptrace signal_perms };
+	ps_process_pattern($1, acmed_t)
+
+	files_search_etc($1)
+	admin_pattern($1, acmed_conf_t)
+
+	files_search_var_lib($1)
+	admin_pattern($1, acmed_var_lib_t)
+
+	logging_search_logs($1)
+	admin_pattern($1, acmed_log_t)
+
+	admin_pattern($1, acmed_runtime_t)
+')

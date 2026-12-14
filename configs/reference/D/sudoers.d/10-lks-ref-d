@@ -1,0 +1,21 @@
+# /etc/sudoers.d/10-lks-ref-d   (mode 0440, validate with: visudo -c -f 10-lks-ref-d)
+# LKS reference architecture D: no direct root, full session recording,
+# short timestamps, and no shell escapes from permitted commands.
+Defaults use_pty
+Defaults log_input, log_output
+Defaults iolog_dir="/var/log/sudo-io/%{user}"
+Defaults logfile="/var/log/sudo.log"
+Defaults log_allowed, log_denied
+Defaults timestamp_timeout=0
+Defaults passwd_tries=3
+Defaults env_reset
+Defaults secure_path="/usr/sbin:/usr/bin"
+Defaults !rootpw, !runaspw, !targetpw
+
+# Operators run the service tooling only; noexec and --no-pager block shell escapes.
+Cmnd_Alias LKS_SVC = /usr/bin/systemctl restart lks-protected.service, /usr/bin/systemctl --no-pager status lks-protected.service, /usr/bin/journalctl --no-pager -u lks-protected.service
+Defaults!LKS_SVC noexec
+%lks-operators ALL=(root) LKS_SVC
+
+# Platform administrators (separate group, separate people from key custodians).
+%lks-admins ALL=(ALL:ALL) ALL

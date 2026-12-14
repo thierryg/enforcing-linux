@@ -1,0 +1,12 @@
+# /etc/containerd/config.toml (excerpt) — Reference architecture G (containerd 2.x nodes)
+# Layout checked against containerd docs/cri/config.md (config version 3).
+version = 3
+
+[plugins.'io.containerd.cri.v1.runtime']
+  # SELinux hosts only: per-container MCS labels.
+  enable_selinux = true
+  # Keep AppArmor confinement on AppArmor hosts.
+  disable_apparmor = false
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+  SystemdCgroup = true

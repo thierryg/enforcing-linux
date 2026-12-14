@@ -1,0 +1,71 @@
+#!/usr/sbin/nft -f
+# Reference architecture G (Kubernetes worker) — node-level host policy.
+# Coexists with "ip/ip6 kube-proxy" (nftables mode), Cilium/Calico tables and iptables-nft.
+# NEVER "flush ruleset". Do not filter pod forwarding here: the CNI owns it, and eBPF
+# redirection (Cilium) bypasses netfilter entirely. Use NetworkPolicy for pod traffic.
+# Port numbers below are Cilium defaults; check your CNI's system requirements.
+# Check: nft -c -f nftables.nft      Load (LAB ONLY first): nft -f nftables.nft [ROOT REQUIRED]
+
+table inet lks_node
+delete table inet lks_node
+
+table inet lks_node {
+	set cp_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 10.0.0.0/24 }
+	}
+	set nodes_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 10.0.1.0/24 }
+	}
+	set cp_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { fd00:0:0:1::/64 }
+	}
+	set nodes_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { fd00:0:0:2::/64 }
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iif "lo" accept
+		meta l4proto ipv6-icmp accept
+		meta l4proto icmp accept
+		# kubelet API: control plane only
+		tcp dport 10250 ip saddr @cp_v4 accept
+		tcp dport 10250 ip6 saddr @cp_v6 accept
+		# kube-proxy health (load balancer health checks come from the node subnet / LB ranges)
+		tcp dport 10256 ip saddr @nodes_v4 accept
+		# Overlay and CNI agent traffic between nodes (Cilium defaults)
+		ip saddr @nodes_v4 udp dport 8472 accept
+		ip6 saddr @nodes_v6 udp dport 8472 accept
+		ip saddr @nodes_v4 udp dport 51871 accept
+		ip saddr @nodes_v4 tcp dport 4240 accept
+		ip saddr @nodes_v4 tcp dport 4244 accept
+		# NodePort range (remove if services are exposed only through cloud LBs/ingress)
+		tcp dport 30000-32767 accept
+		udp dport 30000-32767 accept
+		# SSH only from the bastion subnet (absent on Talos/Bottlerocket)
+		tcp dport 22 ip saddr @cp_v4 accept
+		log prefix "lks-node-in " level info limit rate 5/minute
+	}
+
+	chain forward {
+		# The CNI owns pod forwarding; this chain only adds a deny for the metadata service.
+		type filter hook forward priority filter; policy accept;
+		ip daddr 169.254.169.254 drop
+	}
+
+	chain output {
+		# Egress from the node is cluster-specific; start with accept and tighten later.
+		type filter hook output priority filter; policy accept;
+		ip daddr 169.254.169.254 meta skuid != 0 drop
+	}
+}

@@ -1,0 +1,107 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture D -- high-security infrastructure server
+# Linux Kernel Security & System Hardening, docs/23-reference-architectures/23.D-high-security-server.md
+#
+# Policy: default deny in ALL directions. Inbound only the protected service from
+# declared client networks and SSH from the bastions. Outbound only to explicitly
+# named destinations (resolvers, NTP, mirror, log collector, HSM, attestation).
+# Validate (no root, nothing applied to the host):  unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Install: see README.md in this directory. Keep console access.
+
+flush ruleset
+
+# ---- Edit these to match the environment (documentation ranges used) ----
+define BASTION_V4   = { 192.0.2.10, 192.0.2.11 }
+define BASTION_V6   = { 2001:db8:0:10::10, 2001:db8:0:10::11 }
+define CLIENTS_V4   = { 10.20.0.0/16 }
+define CLIENTS_V6   = { 2001:db8:20::/48 }
+define SERVICE_TCP  = { 443 }                       # e.g. IdP / vault API / CA enrollment (EST/ACME)
+define DNS_V4       = { 192.0.2.53 }
+define DNS_V6       = { 2001:db8::53 }
+define NTP_V4       = { 192.0.2.123 }
+define NTP_V6       = { 2001:db8::123 }
+define MIRROR_V4    = { 192.0.2.80 }                # internal package mirror (signed repos)
+define LOGHOST_V4   = { 192.0.2.140 }
+define HSM_V4       = { 192.0.2.200 }
+define HSM_TCP      = { 1792 }                      # vendor-specific network HSM port [VERIFY: your HSM]
+define REGISTRAR_V4 = { 192.0.2.88 }                # Keylime registrar (agent registers on 8890/tcp)
+define VERIFIER_V4  = { 192.0.2.89 }                # Keylime verifier (pulls quotes from agent 9002/tcp)
+
+table inet lks_filter {
+
+	# Sources that exceed the SSH connection rate are blocked for 10 minutes.
+	set ssh_abusers_v4 {
+		type ipv4_addr
+		flags dynamic, timeout
+		timeout 10m
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ct state invalid counter drop
+		ct state established,related accept
+
+		# IPv6: neighbor discovery only from link-local, hop limit 255 (RFC 4861).
+		ip6 saddr fe80::/10 ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+		meta l4proto icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+
+		# Anti-spoofing (strict reverse path, both families).
+		fib saddr . iif oif missing counter drop
+
+		# TCP sanity: new connections must start with SYN only.
+		tcp flags & (fin|syn|rst|ack) != syn ct state new counter drop
+
+		# SSH from bastions only, rate limited per source.
+		ip saddr @ssh_abusers_v4 counter drop
+		ip saddr $BASTION_V4 tcp dport 22 ct state new update @ssh_abusers_v4 { ip saddr limit rate over 10/minute } counter drop
+		ip saddr $BASTION_V4 tcp dport 22 ct state new accept
+		ip6 saddr $BASTION_V6 tcp dport 22 ct state new limit rate 10/minute accept
+
+		# The protected service, from declared client networks only.
+		ip saddr $CLIENTS_V4 tcp dport $SERVICE_TCP ct state new accept
+		ip6 saddr $CLIENTS_V6 tcp dport $SERVICE_TCP ct state new accept
+
+		# Remote attestation: the verifier polls the local keylime agent (pull mode).
+		ip saddr $VERIFIER_V4 tcp dport 9002 ct state new accept
+
+		# Echo only from bastions (monitoring), rate limited.
+		ip saddr $BASTION_V4 icmp type echo-request limit rate 2/second accept
+		ip6 saddr $BASTION_V6 icmpv6 type echo-request limit rate 2/second accept
+
+		limit rate 10/minute burst 20 packets log prefix "lks-D in-drop: " level warn flags all
+		counter
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		limit rate 1/minute log prefix "lks-D fwd-drop: " level crit
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oif "lo" accept
+		ct state invalid counter drop
+		ct state established,related accept
+
+		ip6 daddr { fe80::/10, ff02::/16 } icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+		meta l4proto icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+
+		ip daddr $DNS_V4 meta l4proto { tcp, udp } th dport 53 accept
+		ip6 daddr $DNS_V6 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr $NTP_V4 udp dport 123 accept
+		ip6 daddr $NTP_V6 udp dport 123 accept
+		ip daddr $MIRROR_V4 tcp dport 443 accept
+		ip daddr $LOGHOST_V4 tcp dport 6514 accept      # syslog over TLS (RFC 5425)
+		ip daddr $HSM_V4 tcp dport $HSM_TCP accept
+		ip daddr $REGISTRAR_V4 tcp dport 8890 accept
+
+		# Anything else is a policy violation on this host: log loudly and reject.
+		limit rate 10/minute burst 20 packets log prefix "lks-D out-reject: " level warn flags all
+		counter reject with icmpx type admin-prohibited
+	}
+}

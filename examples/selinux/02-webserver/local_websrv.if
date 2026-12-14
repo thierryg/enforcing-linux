@@ -1,0 +1,20 @@
+## <summary>Local web site "shop" and its backend port.</summary>
+
+########################################
+## <summary>
+##	Bind to the shop application backend port
+##	(for the confined application server domain).
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`websrv_bind_backend_port',`
+	gen_require(`
+		type websrv_backend_port_t;
+	')
+
+	allow $1 websrv_backend_port_t:tcp_socket name_bind;
+')

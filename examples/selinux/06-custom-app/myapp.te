@@ -1,0 +1,89 @@
+policy_module(myapp, 1.0.0)
+
+########################################
+#
+# Purpose: confine an interactive user application, /usr/bin/myapp,
+# that reads documents from the user's home, keeps its state in
+# ~/.myapp, uses /tmp, and never touches the network.
+#
+# The domain transition is added for unconfined_t (the default login
+# domain of Fedora/RHEL "targeted"), user_t and staff_t. Without a
+# transition rule the program would simply run in the caller's domain
+# and this policy would never apply.
+#
+
+########################################
+#
+# Declarations
+#
+
+type myapp_t;
+type myapp_exec_t;
+userdom_user_application_domain(myapp_t, myapp_exec_t)
+
+# ~/.myapp (created through a named type transition below)
+type myapp_home_t;
+userdom_user_home_content(myapp_home_t)
+
+type myapp_tmp_t;
+files_tmp_file(myapp_tmp_t)
+
+########################################
+#
+# myapp_t local policy
+#
+
+allow myapp_t self:process { signal sigchld signull getsched };
+allow myapp_t self:fifo_file rw_fifo_file_perms;
+allow myapp_t self:unix_stream_socket create_stream_socket_perms;
+
+# State directory: ~/.myapp gets myapp_home_t automatically when myapp
+# creates it in the home directory (named type transition, policy
+# version >= 25).
+userdom_search_user_home_dirs(myapp_t)
+userdom_user_home_dir_filetrans(myapp_t, myapp_home_t, dir, ".myapp")
+manage_dirs_pattern(myapp_t, myapp_home_t, myapp_home_t)
+manage_files_pattern(myapp_t, myapp_home_t, myapp_home_t)
+
+# Read (not write) ordinary documents in the home directory.
+userdom_read_user_home_content_files(myapp_t)
+
+# Private temporary files.
+manage_files_pattern(myapp_t, myapp_tmp_t, myapp_tmp_t)
+manage_dirs_pattern(myapp_t, myapp_tmp_t, myapp_tmp_t)
+files_tmp_filetrans(myapp_t, myapp_tmp_t, { file dir })
+
+# Terminal I/O inherited from the login shell.
+domain_use_interactive_fds(myapp_t)
+userdom_use_user_terminals(myapp_t)
+
+files_read_etc_files(myapp_t)
+files_read_usr_files(myapp_t)
+kernel_read_system_state(myapp_t)
+dev_read_urand(myapp_t)
+miscfiles_read_localization(myapp_t)
+
+# Deliberately absent: corenet_*, sysnet_dns_name_resolve, auth_*.
+# A network attempt produces an AVC on tcp_socket/udp_socket create.
+
+########################################
+#
+# Who may run it
+#
+
+optional_policy(`
+	gen_require(`
+		type unconfined_t;
+		role unconfined_r;
+	')
+	myapp_run(unconfined_t, unconfined_r)
+')
+
+optional_policy(`
+	gen_require(`
+		type user_t, staff_t;
+		role user_r, staff_r;
+	')
+	myapp_run(user_t, user_r)
+	myapp_run(staff_t, staff_r)
+')

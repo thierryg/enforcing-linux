@@ -1,0 +1,45 @@
+policy_module(local_websrv, 1.0.0)
+
+########################################
+#
+# Purpose: serve a site from /srv/www/shop with Apache httpd or nginx
+# (both run as httpd_t on Fedora/RHEL and in Debian refpolicy) and let
+# the web server reverse-proxy to ONE application port, instead of
+# turning on httpd_can_network_connect (which allows connecting to any
+# TCP port on any host).
+#
+# What this module adds:
+#   * per-site content types from apache_content_template(shop):
+#       httpd_shop_content_t      read-only content
+#       httpd_shop_rw_content_t   upload directory (read/write)
+#       httpd_shop_ra_content_t   append-only (e.g. audit trail)
+#       httpd_shop_htaccess_t     .htaccess files
+#       httpd_shop_script_t       CGI domain for this site only
+#       httpd_shop_script_exec_t  CGI entry points
+#   * a dedicated port type for the application backend
+#     (label it with: semanage port -a -t websrv_backend_port_t -p tcp 8085)
+#
+
+########################################
+#
+# Declarations
+#
+
+gen_require(`
+	type httpd_t;
+')
+
+apache_content_template(shop)
+
+type websrv_backend_port_t;
+corenet_port(websrv_backend_port_t)
+
+########################################
+#
+# httpd_t -> backend
+#
+
+# name_connect is the permission checked by selinux_socket_connect() for
+# TCP when the target port has a label; this is the precise
+# alternative to the httpd_can_network_connect boolean.
+allow httpd_t websrv_backend_port_t:tcp_socket name_connect;

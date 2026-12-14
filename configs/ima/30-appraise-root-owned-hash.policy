@@ -1,0 +1,8 @@
+# 30-appraise-root-owned-hash.policy  (APPRAISAL with hashes, i.e. the "appraise_tcb" model)
+# Every file owned by root must have a valid security.ima (hash or signature).
+# Hashes are mutable (the kernel updates them on close when ima_appraise=fix), so this
+# model detects OFFLINE tampering only when EVM protects security.ima with an HMAC or a
+# signature. Without EVM, an attacker who can write the disk offline rewrites both the file
+# and its hash. Bootstrap: boot once with ima_appraise=fix to label the filesystem.
+# Use: cat 00-pseudo-fs-exclusions.policy 30-appraise-root-owned-hash.policy
+appraise fowner=0

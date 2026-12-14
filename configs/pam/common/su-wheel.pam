@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Restrict su(1) to members of one group. Add near the top of /etc/pam.d/su
+# (and /etc/pam.d/su-l where it exists), before the "include"/"@include" lines.
+#   Debian/Ubuntu: the line exists commented out; group is usually "sudo"
+#                  or a dedicated "wheel"/"suadmins" group you create.
+#   RHEL/Fedora/SUSE/Arch: group "wheel" exists by default.
+auth       required   pam_wheel.so use_uid group=wheel

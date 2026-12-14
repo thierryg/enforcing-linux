@@ -1,0 +1,46 @@
+# LKS reference architecture B -- hardened Linux server: kernel command line
+# All parameters: Documentation/admin-guide/kernel-parameters.txt (6.12.121, 7.4-rc6).
+# Join the non-comment lines with spaces.
+# Debian/Ubuntu: GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub
+# RHEL/Fedora:   grubby --update-kernel=ALL --args="..."
+# SUSE:          /etc/default/grub + grub2-mkconfig -o /boot/grub2/grub.cfg (or sdbootutil on 16)
+# [LAB ONLY] test on a VM with console access first.
+
+# AppArmor distributions (Debian, Ubuntu, SLES 15). SELinux distributions
+# (RHEL, Fedora, SLES 16) use: lsm=landlock,lockdown,yama,selinux,bpf
+lsm=landlock,lockdown,yama,apparmor,bpf
+
+# Kernel lockdown, integrity mode, and signed modules only.
+lockdown=integrity
+module.sig_enforce=1
+
+# Memory hardening.
+init_on_alloc=1
+init_on_free=1
+slab_nomerge
+page_alloc.shuffle=1
+randomize_kstack_offset=1
+
+# Remove legacy and debug interfaces.
+vsyscall=none
+debugfs=off
+proc_mem.force_override=never
+
+# 64-bit only (x86_64; ignored elsewhere). Servers do not run 32-bit binaries.
+ia32_emulation=0
+
+# DMA isolation (bare metal; harmless in VMs without a virtual IOMMU).
+iommu.strict=1
+iommu.passthrough=0
+intel_iommu=on
+
+# Panic on oops: a kernel that has oopsed may be in an attacker-chosen state.
+# Pair with kernel.panic=10 (sysctl) for automatic reboot.
+oops=panic
+
+# Early, reliable audit.
+audit=1
+audit_backlog_limit=16384
+
+# CPU mitigations: keep the default (auto). On multi-tenant or exposed hosts see
+# 23.C/23.D for mitigations=auto,nosmt.

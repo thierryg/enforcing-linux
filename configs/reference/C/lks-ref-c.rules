@@ -1,0 +1,88 @@
+## /etc/audit/rules.d/lks-ref-c.rules
+## LKS reference architecture C -- Internet-facing production server
+## Syntax: auditctl(8), audit.rules(7). Loaded by augenrules(8), which emits the
+## last -D first, the last -b/-f next, and the last -e at the very end.
+## Syscall names exist on both x86_64 and aarch64 (checked with ausyscall), so the
+## "-F arch=b64" rules load unchanged on both.
+## Replace 33 / 950 with the numeric UIDs of the web server and application accounts.
+## [LAB ONLY] Install: cp lks-ref-c.rules /etc/audit/rules.d/ && augenrules --load
+
+-D
+-b 16384
+-f 1
+--backlog_wait_time 60000
+
+## Continue past a rule that fails on this host instead of silently losing every
+## rule after it. All watched paths have a parent directory that exists on every
+## target distribution (a -w watch fails only when the parent is missing).
+## Without -c, auditctl -R stops at the first failing line; with -c it continues
+## and still reports the error and a non-zero exit (audit example 12-cont-fail.rules).
+-c
+
+## Make the login UID immutable once set (audit example 11-loginuid.rules).
+--loginuid-immutable
+
+-a always,exclude -F msgtype=CWD
+-a always,exclude -F msgtype=EOE
+
+## --- Identity, authentication, privilege configuration ---------------------
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/pam.d/ -p wa -k pam
+-w /etc/security/ -p wa -k pam
+-w /etc/sudoers -p wa -k scope
+-w /etc/sudoers.d/ -p wa -k scope
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-w /root/.ssh/ -p wa -k root_keys
+
+## --- Exposed service configuration and TLS keys -----------------------------
+-w /etc/nginx/ -p wa -k web_config
+-w /etc/letsencrypt/ -p wa -k tls_keys
+-w /etc/ssl/private/ -p rwa -k tls_keys
+-w /etc/systemd/system/ -p wa -k systemd_units
+-w /etc/nftables.conf -p wa -k firewall
+## RHEL/Fedora keep the ruleset in /etc/sysconfig/ (that directory does not exist on Debian):
+## -w /etc/sysconfig/nftables.conf -p wa -k firewall
+-w /etc/sysctl.d/ -p wa -k sysctl
+
+## --- MAC policy, boot and modules --------------------------------------------
+-w /etc/apparmor.d/ -p wa -k mac_policy
+-w /etc/selinux/ -p wa -k mac_policy
+-w /boot/ -p wa -k boot
+-w /etc/modprobe.d/ -p wa -k modules
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+
+## --- Web-shell and post-exploitation indicators --------------------------------
+## Any program executed by the web server or the application account. nginx and
+## a typical app runtime never exec(); a hit is a strong compromise signal.
+-a always,exit -F arch=b64 -S execve,execveat -F uid=33 -k web_exec
+-a always,exit -F arch=b64 -S execve,execveat -F uid=950 -k app_exec
+## Outbound connect() attempts by the web server that the firewall will refuse anyway.
+-a always,exit -F arch=b64 -S connect -F uid=33 -F success=0 -k web_connect_fail
+## Writes into the document root by anything other than the deploy account.
+-w /srv/www/ -p wa -k docroot
+
+## --- Privilege use -------------------------------------------------------------
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F arch=b64 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k root_cmd
+-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -F a0=0 -F uid!=0 -k setid_root
+
+## --- Kernel surface probes ----------------------------------------------------
+-a always,exit -F arch=b64 -S bpf -k bpf
+-a always,exit -F arch=b64 -S ptrace -k ptrace
+-a always,exit -F arch=b64 -S unshare,setns -F auid>=1000 -F auid!=unset -k namespaces
+-a always,exit -F arch=b64 -S mount,umount2 -F auid>=1000 -F auid!=unset -k mounts
+-a always,exit -F arch=b64 -S open_by_handle_at -F success=0 -k open_by_handle
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time_change
+
+## --- 32-bit ABI ----------------------------------------------------------------
+## ia32_emulation=0 is on the command line. If it is ever removed, catch every
+## 32-bit syscall so the b64 rules cannot be bypassed (x86_64 only).
+## -a always,exit -F arch=b32 -S all -k compat_syscall
+
+-e 2

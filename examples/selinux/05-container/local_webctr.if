@@ -1,0 +1,19 @@
+## <summary>Dedicated container process type for a web server container.</summary>
+
+########################################
+## <summary>
+##	Send signals to webctr containers (for a supervision agent).
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`webctr_signal',`
+	gen_require(`
+		type webctr_t;
+	')
+
+	allow $1 webctr_t:process signal;
+')

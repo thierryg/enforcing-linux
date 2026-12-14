@@ -1,0 +1,18 @@
+#!/usr/bin/env bpftrace
+/*
+ * lsm-denials.bt — "security violations": non-zero returns from the LSM
+ * dispatch functions in security/security.c. Works with ANY active LSM
+ * (SELinux, AppArmor, Landlock, TOMOYO, Smack, BPF LSM, Yama) and does not
+ * depend on audit rules. kretprobe on these functions is observation only.
+ */
+kretprobe:security_file_open,
+kretprobe:security_bprm_check,
+kretprobe:security_socket_connect,
+kretprobe:security_socket_bind,
+kretprobe:security_ptrace_access_check,
+kretprobe:security_kernel_read_file
+/(int32)retval != 0/
+{
+	printf("%-36s comm=%-16s pid=%-7d uid=%-6d ret=%d\n", probe, comm, pid,
+	       uid, (int32)retval);
+}

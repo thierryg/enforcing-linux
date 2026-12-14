@@ -1,0 +1,24 @@
+#!/usr/bin/env bpftrace
+/*
+ * connect.bt — outbound TCP connects (IPv4 + IPv6) from tcp_connect().
+ * Needs kernel BTF (or kernel headers) to resolve struct sock.
+ * Port byte-swap done by hand to support bpftrace versions without bswap().
+ */
+#ifndef BPFTRACE_HAVE_BTF
+#include <net/sock.h>
+#endif
+
+kprobe:tcp_connect
+{
+	$sk = (struct sock *)arg0;
+	$fam = $sk->__sk_common.skc_family;
+	$dport = $sk->__sk_common.skc_dport;
+	$dport = ($dport >> 8) | (($dport << 8) & 0xff00);
+	if ($fam == 2) {
+		printf("%-7d %-6d %-16s %s:%d\n", pid, uid, comm,
+		       ntop($sk->__sk_common.skc_daddr), $dport);
+	} else if ($fam == 10) {
+		printf("%-7d %-6d %-16s [%s]:%d\n", pid, uid, comm,
+		       ntop($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr8), $dport);
+	}
+}

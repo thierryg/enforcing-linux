@@ -1,0 +1,46 @@
+# /etc/systemd/system/metrics-exporter.service
+# systemd >= 247 for all directives used here (ProtectProc= needs >= 247;
+# AppArmorProfile= exists since systemd 210). Verify with: systemd-analyze security metrics-exporter
+[Unit]
+Description=Metrics exporter (AppArmor-confined, sandboxed)
+After=network-online.target
+Wants=network-online.target
+# Refuse to start if the profile is not loaded (no "-" prefix below).
+ConditionSecurity=apparmor
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/metrics-exporter --config /etc/metrics-exporter/config.yaml
+DynamicUser=yes
+StateDirectory=metrics-exporter
+RuntimeDirectory=metrics-exporter
+AppArmorProfile=metrics-exporter
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=all
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

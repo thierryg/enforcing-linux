@@ -10,6 +10,7 @@
  *                                    so that FORTIFY_SOURCE / the stack
  *                                    protector have something to catch)
  *   ./demo-<variant> fmt  <string>   format the user string safely
+ *   ./demo-<variant> cfi             indirect call through a mistyped pointer
  *
  * The overflow is intentional and confined to this process. Do not reuse
  * copy_unsafe() as a pattern.
@@ -38,6 +39,28 @@ static __attribute__((noinline)) size_t copy_unsafe(const char *src)
 
 	strcpy(buf, src); /* NOLINT: intentional, see header comment */
 	return strlen(buf);
+}
+
+/*
+ * Forward-edge CFI demo: call a function through a pointer of the wrong type.
+ * This is undefined behavior in C; it is exactly the primitive an attacker
+ * gets after corrupting a function pointer. Without CFI the call "works";
+ * with clang -fsanitize=cfi-icall the type check fails and the process traps
+ * (SIGILL, ud2) before the call.
+ */
+static long add_one_long(long v)
+{
+	return v + 1;
+}
+
+typedef int (*int_fn)(int);
+
+static int cfi_demo(void)
+{
+	void *volatile erased = (void *)&add_one_long;
+	int_fn fp = (int_fn)erased;
+
+	return fp(41);
 }
 
 static void print_info(void)
@@ -72,11 +95,15 @@ static void print_info(void)
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s info | copy <s> | fmt <s>\n", argv[0]);
+		fprintf(stderr, "usage: %s info | cfi | copy <s> | fmt <s>\n", argv[0]);
 		return EXIT_FAILURE;
 	}
 	if (strcmp(argv[1], "info") == 0) {
 		print_info();
+		return EXIT_SUCCESS;
+	}
+	if (strcmp(argv[1], "cfi") == 0) {
+		printf("indirect call through mistyped pointer returned %d\n", cfi_demo());
 		return EXIT_SUCCESS;
 	}
 	if (argc < 3) {

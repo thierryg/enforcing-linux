@@ -1,0 +1,115 @@
+From 3e7db16b023dd000c85a7678ffceec02fdae629e Mon Sep 17 00:00:00 2001
+From: Cookbook Example <cookbook@example.invalid>
+Date: Thu, 10 Dec 2026 14:29:54 +0100
+Subject: [PATCH 3/3] Documentation: describe the enforcer example LSM
+
+Add Documentation/admin-guide/LSM/enforcer.rst, link it from the LSM
+index and from the enforcer= entry in kernel-parameters.txt, and list
+it in MAINTAINERS.
+
+Signed-off-by: Cookbook Example <cookbook@example.invalid>
+---
+ Documentation/admin-guide/LSM/enforcer.rst    | 55 +++++++++++++++++++
+ Documentation/admin-guide/LSM/index.rst       |  1 +
+ .../admin-guide/kernel-parameters.txt         |  1 +
+ MAINTAINERS                                   |  1 +
+ 4 files changed, 58 insertions(+)
+ create mode 100644 Documentation/admin-guide/LSM/enforcer.rst
+
+diff --git a/Documentation/admin-guide/LSM/enforcer.rst b/Documentation/admin-guide/LSM/enforcer.rst
+new file mode 100644
+index 000000000..65a5e90d0
+--- /dev/null
++++ b/Documentation/admin-guide/LSM/enforcer.rst
+@@ -0,0 +1,55 @@
++.. SPDX-License-Identifier: GPL-2.0
++
++========
++Enforcer
++========
++
++Enforcer is a small example LSM that implements a deny-list policy. It
++exists to document how an in-tree LSM is put together; it is not meant to
++replace SELinux, AppArmor, Landlock or a BPF LSM policy.
++
++Enabling
++========
++
++Build with ``CONFIG_SECURITY_ENFORCER=y`` and make sure ``enforcer`` is
++listed in ``CONFIG_LSM`` or in the ``lsm=`` boot parameter. The active
++list is visible in ``/sys/kernel/security/lsm``. The ``enforcer=`` boot
++parameter accepts ``off``, ``permissive`` and ``enforcing``.
++
++Policy
++======
++
++The policy is written, in a single ``write()``, to
++``/sys/kernel/security/enforcer/policy``. Each line is one rule::
++
++  deny_exec    <absolute path>
++  deny_open    <absolute path>
++  confine      <absolute path>
++  deny_connect <IPv4|IPv6>[/<prefix>] [<port>]
++  deny_modreq  confined|all
++
++``deny_exec`` applies to every task. Executing a file named by a
++``confine`` rule marks the new credentials as confined; the mark is
++inherited and cannot be removed. Confined tasks are subject to
++``deny_open``, ``deny_connect`` and ``deny_modreq confined``, and may not
++signal or ptrace unconfined tasks or change the policy.
++
++Paths are resolved when the policy is written, in the writer's mount
++namespace, and rules match the inode. The referenced paths stay pinned
++until the policy is replaced, so their file systems cannot be unmounted.
++
++Modes
++=====
++
++``/sys/kernel/security/enforcer/mode`` reads ``permissive`` or
++``enforcing``, followed by ``locked`` once locked. Writing ``lock``
++selects enforcing mode and makes both the mode and the policy immutable
++until reboot. All writes need ``CAP_MAC_ADMIN`` in the initial user
++namespace, both when the file is opened and when it is written.
++
++Auditing
++========
++
++Denials produce ``AVC`` audit records with ``lsm=enforcer``, rate limited
++globally and per task. ``/sys/kernel/security/enforcer/stats`` reports
++per-operation counters.
+diff --git a/Documentation/admin-guide/LSM/index.rst b/Documentation/admin-guide/LSM/index.rst
+index ce63be6d6..ab9877cd3 100644
+--- a/Documentation/admin-guide/LSM/index.rst
++++ b/Documentation/admin-guide/LSM/index.rst
+@@ -48,3 +48,4 @@ subdirectories.
+    Yama
+    SafeSetID
+    ipe
++   enforcer
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+index e961eb0a7..7634c92d1 100644
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -1520,6 +1520,7 @@
+ 			enforcing -- deny and log.
+ 			The default comes from
+ 			CONFIG_SECURITY_ENFORCER_DEFAULT_ENFORCING.
++			See Documentation/admin-guide/LSM/enforcer.rst.
+ 
+ 	enforcing=	[SELINUX] Set initial enforcing status.
+ 			Format: {"0" | "1"}
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 81a62381b..098802498 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -8359,6 +8359,7 @@ ENFORCER EXAMPLE SECURITY MODULE
+ M:	Cookbook Example <cookbook@example.invalid>
+ L:	linux-security-module@vger.kernel.org
+ S:	Odd Fixes
++F:	Documentation/admin-guide/LSM/enforcer.rst
+ F:	security/enforcer/
+ 
+ EPAPR HYPERVISOR BYTE CHANNEL DEVICE DRIVER
+-- 
+2.54.0
+

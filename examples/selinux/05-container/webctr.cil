@@ -1,0 +1,25 @@
+; webctr.cil — udica-style policy for one container on Fedora/RHEL/CentOS
+; Stream (container-selinux). It inherits the CIL templates shipped with
+; udica in /usr/share/udica/templates/ and is installed together with them:
+;
+;   semodule -i webctr.cil /usr/share/udica/templates/{base_container.cil,net_container.cil}
+;
+; [LAB ONLY] [ROOT REQUIRED: semodule modifies the policy store]
+; Run:  podman run --security-opt label=type:webctr.process -p 8080:8080 \
+;         -v /srv/www/shop:/usr/share/nginx/html:ro nginx
+;
+; The content directory keeps its host label (httpd_sys_content_t) because
+; it is mounted WITHOUT :z/:Z; the container may read it but not write it.
+
+(block webctr
+    (blockinherit container)
+    (blockinherit restricted_net_container)
+
+    (allow process process (capability (chown dac_override setgid setuid net_bind_service)))
+
+    (allow process http_port_t (tcp_socket (name_bind)))
+
+    (allow process httpd_sys_content_t (dir (getattr search open read ioctl lock)))
+    (allow process httpd_sys_content_t (file (getattr open read ioctl lock map)))
+    (allow process httpd_sys_content_t (lnk_file (getattr read)))
+)

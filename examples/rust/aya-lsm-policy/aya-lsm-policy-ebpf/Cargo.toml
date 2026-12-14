@@ -1,0 +1,23 @@
+[package]
+name = "aya-lsm-policy-ebpf"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+
+[dependencies]
+aya-ebpf = "=0.3.0"
+aya-lsm-policy-common = { path = "../aya-lsm-policy-common" }
+
+[[bin]]
+name = "aya-lsm-policy"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"
+debug = 2          # BTF is needed: bpf-linker turns DWARF into BTF (--btf)
+lto = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"
+opt-level = 2      # the verifier cannot follow unoptimized code

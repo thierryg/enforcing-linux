@@ -1,0 +1,5 @@
+# /etc/ssh/auth_principals/alice - certificate principals accepted for the
+# local account "alice" (AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u).
+# One principal per line; the same options as authorized_keys may precede it.
+alice
+from="192.0.2.0/24" admin

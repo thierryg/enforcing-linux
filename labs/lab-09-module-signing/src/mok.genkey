@@ -1,0 +1,25 @@
+# OpenSSL request configuration for a lab Machine Owner Key (MOK).
+# Based on the x509.genkey template of Documentation/admin-guide/module-signing.rst,
+# plus extendedKeyUsage as used by Ubuntu's update-secureboot-policy:
+#   codeSigning                 generic code signing
+#   1.3.6.1.4.1.2312.16.1.2     "kernel module signing only": shim refuses to
+#                               use a MOK carrying this OID to verify boot
+#                               binaries, limiting the damage of a key leak.
+[ req ]
+default_bits       = 4096
+distinguished_name = req_distinguished_name
+prompt             = no
+string_mask        = utf8only
+x509_extensions    = myexts
+
+[ req_distinguished_name ]
+O  = LKS lab
+CN = LKS lab 09 module signing key
+emailAddress = lab09@example.invalid
+
+[ myexts ]
+basicConstraints       = critical,CA:FALSE
+keyUsage               = digitalSignature
+extendedKeyUsage       = codeSigning,1.3.6.1.4.1.2312.16.1.2
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid

@@ -1,0 +1,85 @@
+# AppArmor profile for nginx (static site + reverse proxy to a local upstream)
+# Target: nginx 1.18 .. 1.2x as packaged by Debian/Ubuntu/openSUSE
+# Policy ABI: AppArmor 3.0
+#
+# Master process: binds :80/:443, reads TLS keys, setuid()s workers to www-data.
+# Workers: serve /var/www and proxy to 127.0.0.1:8080 / a UNIX socket.
+# Workers stay in the same profile (nginx does not exec), so the profile is
+# the union of master+worker needs. A hat-free alternative would be to give
+# the master CAP_NET_BIND_SERVICE via systemd and drop setuid entirely.
+#
+# [LAB ONLY] apparmor_parser -r usr.sbin.nginx   [ROOT REQUIRED: policy load]
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+@{NGINX_WEBROOT}=/var/www /srv/www
+@{NGINX_LOG}=/var/log/nginx
+
+profile nginx /usr/sbin/nginx flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+
+  capability net_bind_service,
+  capability setuid,
+  capability setgid,
+  capability dac_override,          # master opens logs/keys before dropping
+  capability chown,                 # proxy_temp / client_body_temp ownership
+  capability sys_resource,          # worker_rlimit_nofile
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,               # resolver directive / OCSP via DNS
+  network inet6 dgram,
+  network netlink raw,
+
+  signal (send, receive) peer=nginx,
+  signal (receive) peer=unconfined, # systemctl reload / kill -HUP
+
+  /usr/sbin/nginx mr,
+  /usr/lib/nginx/modules/*.so mr,
+  /usr/share/nginx/** r,
+
+  /etc/nginx/ r,
+  /etc/nginx/** r,
+  /etc/ssl/private/ r,
+  /etc/ssl/private/*.key r,         # TLS private keys (master only reads them)
+  /etc/letsencrypt/live/** r,
+  /etc/letsencrypt/archive/** r,
+
+  @{NGINX_WEBROOT}/ r,
+  @{NGINX_WEBROOT}/** r,
+  # explicitly no write to content, even if DAC would allow it
+  deny @{NGINX_WEBROOT}/** wl,
+
+  @{NGINX_LOG}/ r,
+  @{NGINX_LOG}/*.log w,
+  /var/lib/nginx/ r,
+  /var/lib/nginx/** rwk,
+  /var/cache/nginx/ r,
+  /var/cache/nginx/** rwk,
+  /run/nginx.pid rw,
+  /run/nginx/ rw,
+  /run/nginx/** rwk,
+
+  # upstream over a UNIX socket (e.g. php-fpm or gunicorn)
+  /run/php/php*-fpm.sock rw,
+  /run/app/app.sock rw,
+
+  @{PROC}/@{pid}/fd/ r,
+  @{PROC}/sys/kernel/random/boot_id r,
+  @{PROC}/cpuinfo r,
+  /sys/devices/system/cpu/online r,
+  /dev/null rw,
+  /dev/urandom r,
+
+  # no interpreters, no shells: a webshell has nothing to exec
+  deny /{usr/,}bin/** x,
+  deny /{usr/,}sbin/** x,
+  deny /tmp/** x,
+
+  include if exists <local/usr.sbin.nginx>
+}

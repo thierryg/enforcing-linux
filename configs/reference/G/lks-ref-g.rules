@@ -1,0 +1,30 @@
+## /etc/audit/rules.d/lks-ref-g.rules — Reference architecture G (Kubernetes worker)
+## Load with: augenrules --load   [ROOT REQUIRED: loads kernel audit rules]
+-D
+-b 16384
+-f 1
+
+## Kubelet, Kubernetes configuration and node PKI
+-w /usr/bin/kubelet -p x -k k8s-node
+-w /var/lib/kubelet/config.yaml -p wa -k k8s-node
+-w /etc/kubernetes/ -p wa -k k8s-node
+-w /var/lib/kubelet/pki/ -p wa -k k8s-pki
+-w /etc/systemd/system/kubelet.service.d/ -p wa -k k8s-node
+
+## Container runtimes
+-w /usr/bin/containerd -p x -k container-engine
+-w /usr/bin/crio -p x -k container-engine
+-w /usr/bin/runc -p x -k container-engine
+-w /usr/bin/crun -p x -k container-engine
+-w /etc/containerd/ -p wa -k container-config
+-w /etc/crio/ -p wa -k container-config
+-w /etc/cni/net.d/ -p wa -k cni-config
+
+## Interactive users changing namespaces or mounting (node shell access is exceptional)
+-a always,exit -F arch=b64 -S setns,unshare,mount,pivot_root -F auid>=1000 -F auid!=unset -k ns-change
+
+## Kernel code loading
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k kmod
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+
+-e 2

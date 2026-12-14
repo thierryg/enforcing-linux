@@ -1,0 +1,6 @@
+/usr/sbin/acmed			--	gen_context(system_u:object_r:acmed_exec_t,s0)
+/usr/lib/systemd/system/acmed\.service	--	gen_context(system_u:object_r:acmed_unit_file_t,s0)
+/etc/acmed(/.*)?			gen_context(system_u:object_r:acmed_conf_t,s0)
+/var/lib/acmed(/.*)?			gen_context(system_u:object_r:acmed_var_lib_t,s0)
+/var/log/acmed(/.*)?			gen_context(system_u:object_r:acmed_log_t,s0)
+/run/acmed(/.*)?			gen_context(system_u:object_r:acmed_runtime_t,s0)

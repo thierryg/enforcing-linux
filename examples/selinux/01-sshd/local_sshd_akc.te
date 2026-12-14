@@ -1,0 +1,77 @@
+policy_module(local_sshd_akc, 1.0.0)
+
+########################################
+#
+# Purpose: confine an OpenSSH AuthorizedKeysCommand helper in its own
+# domain (sshd_akc_t) instead of letting it run as sshd_t.
+#
+# sshd_t is one of the most privileged confined domains in any policy: it
+# can read shadow, transition to every login domain and set any user
+# context. Anything sshd executes without a domain transition inherits
+# all of that. The helper only needs to read a key cache and print keys
+# on stdout, so it gets a domain that can do exactly that.
+#
+# Works with: Fedora/RHEL selinux-policy (targeted, mls) and Debian/
+# Ubuntu refpolicy (default, mls). Only types and interfaces present in
+# both are used.
+#
+
+########################################
+#
+# Declarations
+#
+
+type sshd_akc_t;
+type sshd_akc_exec_t;
+domain_type(sshd_akc_t)
+domain_entry_file(sshd_akc_t, sshd_akc_exec_t)
+
+# Read-only cache of public keys, populated by a separate sync job.
+type sshd_akc_cache_t;
+files_type(sshd_akc_cache_t)
+
+gen_require(`
+	type sshd_t;
+	role system_r;
+	type shadow_t;
+')
+
+role system_r types sshd_akc_t;
+
+########################################
+#
+# sshd_t -> sshd_akc_t
+#
+
+# Executing a file labeled sshd_akc_exec_t from sshd_t enters sshd_akc_t.
+# domtrans_pattern() also grants the target fd use, sigchld and the
+# inherited pipe that sshd reads the keys from.
+domtrans_pattern(sshd_t, sshd_akc_exec_t, sshd_akc_t)
+
+########################################
+#
+# sshd_akc_t local policy
+#
+
+allow sshd_akc_t self:process { signal sigchld };
+allow sshd_akc_t self:fifo_file rw_fifo_file_perms;
+
+# The helper is a POSIX shell script: it needs the interpreter and cat(1).
+corecmd_exec_shell(sshd_akc_t)
+corecmd_exec_bin(sshd_akc_t)
+
+# Read the key cache, nothing else under /var/lib.
+files_search_var_lib(sshd_akc_t)
+list_dirs_pattern(sshd_akc_t, sshd_akc_cache_t, sshd_akc_cache_t)
+read_files_pattern(sshd_akc_t, sshd_akc_cache_t, sshd_akc_cache_t)
+
+files_read_etc_files(sshd_akc_t)
+libs_use_ld_so(sshd_akc_t)
+libs_use_shared_libs(sshd_akc_t)
+miscfiles_read_localization(sshd_akc_t)
+logging_send_syslog_msg(sshd_akc_t)
+
+# Documented intent. neverallow rules in modules are only enforced at
+# link time when expand-check=1 in semanage.conf (the default is 0), so
+# treat this as an assertion that a policy review must keep true.
+neverallow sshd_akc_t shadow_t:file *;

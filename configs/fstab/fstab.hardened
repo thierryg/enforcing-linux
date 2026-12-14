@@ -1,0 +1,51 @@
+# /etc/fstab — hardened reference layout (Linux Kernel Security & System Hardening, chapter 18)
+#
+# [LAB ONLY] Do not copy verbatim onto a running host. Replace every UUID/PARTUUID,
+# test each option with your workload, and keep a rescue path (console + root password
+# or an initramfs shell) before rebooting. Changing host mounts requires root.
+#
+# Rationale per line: docs/18-filesystem-security/18.2-mount-options.md §18.2.11
+# Sources: mount(8), tmpfs(5), proc(5), CIS Benchmarks "Filesystem configuration",
+#          ANSSI-BP-028 v2.0 R28 (partitioning), DISA STIG.
+#
+# <device>                                  <mount point>   <type>  <options>                                                    <dump> <pass>
+
+# --- Root. Holds SUID binaries on non-split /usr systems, so no nosuid here.
+UUID=00000000-0000-0000-0000-000000000001   /               ext4    defaults,errors=remount-ro                                   0      1
+
+# --- /boot: kernels and initramfs. Mount ro and remount rw from a package-manager hook
+#     (dpkg/apt DPkg::Pre-Invoke, dnf/libdnf plugin) if you adopt ANSSI R28 strictly.
+UUID=00000000-0000-0000-0000-000000000002   /boot           ext4    defaults,nodev,nosuid,noexec                                 0      2
+
+# --- EFI System Partition. vfat has no device files; umask hides random-seed/loader files.
+UUID=0000-0003                              /boot/efi       vfat    defaults,nodev,nosuid,noexec,fmask=0077,dmask=0077           0      2
+
+# --- /home: user data. Drop noexec if users legitimately run their own binaries.
+UUID=00000000-0000-0000-0000-000000000004   /home           ext4    defaults,nodev,nosuid,noexec                                 0      2
+
+# --- /var and its children. Separate partitions stop log or spool floods from filling /.
+UUID=00000000-0000-0000-0000-000000000005   /var            ext4    defaults,nodev,nosuid                                        0      2
+UUID=00000000-0000-0000-0000-000000000006   /var/log        ext4    defaults,nodev,nosuid,noexec                                 0      2
+UUID=00000000-0000-0000-0000-000000000007   /var/log/audit  ext4    defaults,nodev,nosuid,noexec                                 0      2
+
+# --- /var/tmp: survives reboot. Bind of a dedicated directory on /var (or a partition).
+#     Equivalent unit: var-tmp.mount in this directory. Use only one of the two.
+/var/lib/vartmp                             /var/tmp        none    bind,nodev,nosuid,noexec                                     0      0
+
+# --- /tmp on tmpfs, capped. Equivalent unit: tmp.mount in this directory (use only one of the two).
+#     noexec breaks some build tools and DKMS; give them TMPDIR=/var/lib/build-tmp.
+tmpfs                                       /tmp            tmpfs   rw,nodev,nosuid,noexec,mode=1777,size=2G,nr_inodes=1m,inode64 0   0
+
+# --- /dev/shm: API filesystem mounted by systemd PID 1; this entry makes
+#     systemd-remount-fs.service remount it with these options. A dev-shm.mount unit is
+#     NOT possible: systemd refuses it ("Cannot create mount unit for API file system").
+tmpfs                                       /dev/shm        tmpfs   rw,nodev,nosuid,noexec,size=1G,inode64                       0      0
+
+# --- /proc with hidepid. SERVER ONLY: breaks or degrades logind/polkit/desktop stacks
+#     unless their users are in the 'proc' group (groupadd -r proc). Prefer per-unit
+#     ProtectProc=invisible + ProcSubset=pid (chapter 16). Needs kernel >= 5.8 for the
+#     string values; use hidepid=2 on older kernels.
+proc                                        /proc           proc    defaults,nodev,nosuid,noexec,hidepid=invisible,gid=proc      0      0
+
+# --- Encrypted swap with a fresh random key each boot (see /etc/crypttab 'swap' option).
+/dev/mapper/cryptswap                       none            swap    sw                                                           0      0

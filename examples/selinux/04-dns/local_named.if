@@ -1,0 +1,20 @@
+## <summary>Local BIND layout: relocated zones and isolated TSIG keys.</summary>
+
+########################################
+## <summary>
+##	Read BIND TSIG keys (for example for an nsupdate client domain).
+## </summary>
+## <param name="domain">
+##	<summary>
+##	Domain allowed access.
+##	</summary>
+## </param>
+#
+interface(`named_local_read_tsig_keys',`
+	gen_require(`
+		type named_tsig_key_t;
+	')
+
+	allow $1 named_tsig_key_t:dir list_dir_perms;
+	allow $1 named_tsig_key_t:file read_file_perms;
+')

@@ -1,0 +1,22 @@
+# 10-measure-tcb.policy  (MEASURE ONLY: records, never blocks)
+# Use: cat 00-pseudo-fs-exclusions.policy 10-measure-tcb.policy > /etc/ima/ima-policy
+# Roughly the built-in "ima_policy=tcb" policy, made explicit and extended:
+#   * everything executed (execve) and every executable mmap,
+#   * every file opened for read by root (uid=0), which covers configuration files,
+#   * kernel modules, firmware, kexec images, the policy itself,
+#   * the boot-time keys added to the trusted keyrings (KEY_CHECK),
+#   * critical kernel data (SELinux state, kernel version) via CRITICAL_DATA.
+# Measurements extend PCR 10 (CONFIG_IMA_MEASURE_PCR_IDX) and appear in
+#   /sys/kernel/security/ima/ascii_runtime_measurements
+# Template: ima-ng (sha256 file data hash + path). Use ima-sig to also log signatures.
+measure func=BPRM_CHECK mask=MAY_EXEC template=ima-sig
+measure func=MMAP_CHECK mask=MAY_EXEC template=ima-sig
+measure func=FILE_CHECK mask=MAY_READ uid=0 template=ima-ng
+measure func=MODULE_CHECK template=ima-modsig
+measure func=FIRMWARE_CHECK template=ima-ng
+measure func=KEXEC_KERNEL_CHECK template=ima-modsig
+measure func=KEXEC_INITRAMFS_CHECK template=ima-ng
+measure func=KEXEC_CMDLINE
+measure func=POLICY_CHECK template=ima-ng
+measure func=KEY_CHECK keyrings=.builtin_trusted_keys|.secondary_trusted_keys|.ima|.evm|.platform|.machine template=ima-buf
+measure func=CRITICAL_DATA

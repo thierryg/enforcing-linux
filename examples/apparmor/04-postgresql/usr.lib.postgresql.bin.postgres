@@ -1,0 +1,93 @@
+# AppArmor profile for PostgreSQL server processes
+# Target: Debian/Ubuntu PGDG layout /usr/lib/postgresql/<major>/bin/postgres
+#         (PostgreSQL 14..17). Cluster data in /var/lib/postgresql/<major>/<cluster>.
+# Policy ABI: AppArmor 3.0
+#
+# postgres forks backends (no exec) so all backends share this profile.
+# archive_command / restore_command are exec'd through /bin/sh: they get a
+# dedicated child profile so a compromised superuser session cannot use
+# "COPY ... TO PROGRAM" to reach arbitrary binaries.
+#
+# [LAB ONLY] apparmor_parser -r usr.lib.postgresql.bin.postgres  [ROOT REQUIRED]
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+@{PG_VER}=[0-9]*
+@{PG_DATA}=/var/lib/postgresql/@{PG_VER}/*
+
+profile postgresql /usr/lib/postgresql/@{PG_VER}/bin/postgres flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+
+  # postgres runs as the postgres user; no capabilities required.
+  deny capability dac_override,
+  deny capability dac_read_search,
+  deny capability sys_admin,
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,              # stats collector (< PG15) uses UDP loopback
+  network inet6 dgram,
+  network unix stream,
+  network unix dgram,
+  network netlink raw,
+
+  signal (send, receive) peer=postgresql,
+  signal (receive) peer=unconfined,          # pg_ctl / systemd
+  signal (send) peer=postgresql//archive,
+
+  /usr/lib/postgresql/@{PG_VER}/bin/postgres mr,
+  /usr/lib/postgresql/@{PG_VER}/lib/** mr,
+  /usr/share/postgresql/** r,
+  /usr/share/postgresql-common/** r,
+  /usr/share/zoneinfo/** r,
+  /usr/lib/locale/** r,
+
+  /etc/postgresql/ r,
+  /etc/postgresql/** r,
+  /etc/postgresql-common/** r,
+  /etc/ssl/private/ r,
+  /etc/ssl/private/ssl-cert-snakeoil.key r,
+
+  # data directory: the only writable tree
+  /var/lib/postgresql/ r,
+  owner @{PG_DATA}/ rw,
+  owner @{PG_DATA}/** rwlk,
+  # no exec and no PROT_EXEC mmap from the data directory
+  deny @{PG_DATA}/** xm,
+
+  /var/log/postgresql/ r,
+  owner /var/log/postgresql/*.log w,
+  /run/postgresql/ rw,
+  owner /run/postgresql/** rwk,
+  /var/run/postgresql/ rw,
+  owner /var/run/postgresql/** rwk,
+  owner /dev/shm/PostgreSQL.* rw,            # dynamic_shared_memory_type=posix
+  @{PROC}/@{pid}/oom_score_adj rw,
+  @{PROC}/@{pid}/status r,
+  @{PROC}/sys/kernel/shmmax r,
+  @{PROC}/meminfo r,
+  /sys/fs/cgroup/** r,
+  /dev/urandom r,
+
+  # archive_command='/usr/local/bin/pg-archive %p %f' runs via /bin/sh
+  /{usr/,}bin/{sh,dash} Cx -> archive,
+  deny /{usr/,}bin/{bash,zsh,python3*,perl*} x,
+
+  profile archive {
+    include <abstractions/base>
+    /{usr/,}bin/{sh,dash} mr,
+    /usr/local/bin/pg-archive rix,
+    /{usr/,}bin/{cp,gzip,test} rix,
+    owner @{PG_DATA}/pg_wal/** r,
+    /srv/pg-archive/ r,
+    /srv/pg-archive/** rw,
+    signal (receive) peer=postgresql,
+  }
+
+  include if exists <local/usr.lib.postgresql.bin.postgres>
+}

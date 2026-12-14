@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# lks-audit — unified, read-only Linux kernel and system security audit launcher.
+#
+# Part of "Linux Kernel Security & System Hardening" (docs/21-audit). Runs the kernel
+# (scripts/audit/kernel.sh), system (scripts/audit/system.sh) and network
+# (scripts/network/network-audit.sh) modules, then renders text, JSON or CSV.
+#
+# READ-ONLY: this program never modifies the host. Remediation is a separate tool
+# (scripts/hardening/remediate.sh) that defaults to dry-run.
+#
+# Exit codes:
+#   0  no FAIL at or above the --fail-on severity (default: low)
+#   1  at least one FAIL at or above --fail-on, none high/critical
+#   2  at least one high or critical FAIL (and --fail-on is not above it)
+#   3  usage error
+#   4  runtime error (missing catalog, unwritable output, ...)
+set -euo pipefail
+
+LKS_VERSION=1.0.0
+LKS_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+LKS_SCRIPTS=$(cd "$LKS_HOME/.." && pwd)
+
+usage() {
+    cat <<EOF
+Usage: lks-audit [options]
+
+Read-only security audit of the running Linux kernel and system (lks-audit $LKS_VERSION).
+
+Selection:
+  -m, --modules LIST     comma list of modules: kernel,system,network (default: all)
+  -c, --checks LIST      only these check ids; prefix globs allowed (e.g. KSC-*,SYS-03*)
+  -x, --exclude LIST     skip these check ids (same syntax)
+      --deep             also run slow checks (package file verification)
+      --scan-paths "P.." directories scanned for SUID/world-writable files
+                         (default: "$LKS_SCAN_PATHS")
+      --with-companions  also run scripts/kernel/{check-kconfig,mitigations-report,...}.sh
+                         if present; their output goes to the log only (not scored)
+Output:
+  -f, --format FMT       text (default), json or csv
+  -o, --output FILE      write the report to FILE (default: stdout)
+  -l, --log FILE         append a timestamped log to FILE
+  -v, --verbose          more detail (rationale/references); -vv for debug
+  -q, --quiet            report only FAIL/WARN/ERROR and the summary; no progress
+      --no-color         disable ANSI colors in text output
+      --fail-on SEV      lowest severity that makes the exit code non-zero
+                         (critical|high|medium|low; default low)
+Other:
+      --list             print the check catalog (honours -f csv) and exit
+      --unprivileged     behave as if not root even when uid 0 (for testing)
+      --root DIR         read /proc, /sys, /etc, /boot below DIR (fixtures/offline images)
+  -h, --help             this help;  --version  print version
+
+Exit codes: 0 clean, 1 findings, 2 high/critical findings, 3 usage error, 4 runtime error.
+The security score is an operational indicator, not a certification.
+EOF
+}
+
+# ------------------------------------------------------------ libraries ------
+# shellcheck source=scripts/audit/lib.sh
+. "$LKS_HOME/lib.sh"
+# shellcheck source=scripts/distribution/detect.sh
+. "$LKS_SCRIPTS/distribution/detect.sh"
+# shellcheck source=scripts/reporting/render.sh
+. "$LKS_SCRIPTS/reporting/render.sh"
+
+FORMAT=text OUTPUT="" MODULES="kernel,system,network" CHECKS="" EXCLUDE="" LIST=0 FAIL_ON=low COMPANIONS=0
+LKS_COLOR=1
+[[ -t 1 ]] || LKS_COLOR=0
+
+while (( $# )); do
+    case $1 in
+        -m|--modules)  MODULES=${2:?}; shift ;;
+        -c|--checks)   CHECKS=${2:?}; shift ;;
+        -x|--exclude)  EXCLUDE=${2:?}; shift ;;
+        -f|--format)   FORMAT=${2:?}; shift ;;
+        -o|--output)   OUTPUT=${2:?}; shift ;;
+        -l|--log)      LKS_LOGFILE=${2:?}; shift ;;
+        -v|--verbose)  LKS_VERBOSE=$((LKS_VERBOSE+1)) ;;
+        -vv)           LKS_VERBOSE=2 ;;
+        -q|--quiet)    LKS_QUIET=1 ;;
+        --no-color)    LKS_COLOR=0 ;;
+        --deep)        LKS_DEEP=1 ;;
+        --scan-paths)  LKS_SCAN_PATHS=${2:?}; shift ;;
+        --fail-on)     FAIL_ON=${2:?}; shift ;;
+        --list)        LIST=1 ;;
+        --unprivileged) LKS_FORCE_UNPRIV=1 ;;
+        --root)        LKS_ROOT=${2:?}; shift ;;
+        --with-companions) COMPANIONS=1 ;;
+        --version)     echo "lks-audit $LKS_VERSION"; exit 0 ;;
+        -h|--help)     usage; exit 0 ;;
+        *) echo "lks-audit: unknown option '$1' (see --help)" >&2; exit 3 ;;
+    esac
+    shift
+done
+export LKS_FORCE_UNPRIV=${LKS_FORCE_UNPRIV:-0}
+
+case $FORMAT in text|json|csv) ;; *) echo "lks-audit: bad --format '$FORMAT'" >&2; exit 3 ;; esac
+case $FAIL_ON in critical|high|medium|low) ;; *) echo "lks-audit: bad --fail-on '$FAIL_ON'" >&2; exit 3 ;; esac
+[[ $FORMAT == text ]] || LKS_COLOR=0
+[[ -n $OUTPUT ]] && LKS_COLOR=0
+if [[ -n $LKS_LOGFILE ]] && ! : >>"$LKS_LOGFILE" 2>/dev/null; then
+    echo "lks-audit: cannot write log file $LKS_LOGFILE" >&2; exit 4; fi
+if [[ -n $LKS_ROOT && ! -d $LKS_ROOT ]]; then echo "lks-audit: --root $LKS_ROOT is not a directory" >&2; exit 3; fi
+
+lks_load_catalog "$LKS_HOME/catalog.psv"
+
+if (( LIST )); then lks_render_catalog "$FORMAT"; exit 0; fi
+
+# ------------------------------------------------------------- selection -----
+lks__match() { # id list -> 0 if id matches any pattern in comma list
+    local id=$1 p
+    local IFS=','
+    for p in $2; do
+        p=${p// /}
+        # shellcheck disable=SC2053  # pattern match is intended (KSC-*)
+        [[ -n $p && $id == $p ]] && return 0
+    done
+    return 1
+}
+selected=()
+for id in "${LKS_C_ORDER[@]}"; do
+    lks__match "${LKS_C_MODULE[$id]}" "$MODULES" || continue
+    [[ -z $CHECKS ]] || lks__match "$id" "$CHECKS" || continue
+    [[ -n $EXCLUDE ]] && lks__match "$id" "$EXCLUDE" && continue
+    selected+=("$id")
+done
+(( ${#selected[@]} )) || { echo "lks-audit: no checks selected" >&2; exit 3; }
+
+# ------------------------------------------------------------- run -----------
+LKS_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/lks-audit.XXXXXX")
+trap 'rm -rf -- "$LKS_WORKDIR"' EXIT
+LKS_RECORDS=$LKS_WORKDIR/records
+: >"$LKS_RECORDS"
+: >"$LKS_WORKDIR/find.err"
+LKS_STARTED=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+LKS_HOSTNAME=${LKS_HOSTNAME:-$(uname -n)}
+
+lks_detect_all
+lks_log "lks-audit $LKS_VERSION on ${LKS_DISTRO_NAME} (family ${LKS_DISTRO_FAMILY}, ${LKS_PKG_MANAGER}), kernel $(lks_kernel_release), privileged=${LKS_PRIVILEGED}"
+[[ $LKS_PRIVILEGED == true ]] || lks_log "running unprivileged: root-only checks will be SKIPPED (needs root)"
+
+# shellcheck source=scripts/audit/kernel.sh
+. "$LKS_HOME/kernel.sh"
+# shellcheck source=scripts/audit/system.sh
+. "$LKS_HOME/system.sh"
+# shellcheck source=scripts/network/network-audit.sh
+. "$LKS_SCRIPTS/network/network-audit.sh"
+
+lks_load_kconfig || lks_vlog "kernel config not found; KCF-* checks will be SKIPPED"
+
+n=0
+for id in "${selected[@]}"; do
+    n=$((n+1))
+    [[ $LKS_QUIET -eq 1 || $LKS_VERBOSE -ge 1 || ! -t 2 ]] || printf '\r[*] %3d/%d %-8s' "$n" "${#selected[@]}" "$id" >&2
+    lks_run_check "$id"
+done
+[[ $LKS_QUIET -eq 1 || $LKS_VERBOSE -ge 1 || ! -t 2 ]] || printf '\r%40s\r' '' >&2
+
+if (( COMPANIONS )); then
+    for comp in check-kconfig.sh mitigations-report.sh attack-surface-inventory.sh driver-audit.sh; do
+        c=$LKS_SCRIPTS/kernel/$comp
+        if [[ -x $c ]]; then
+            lks_log "companion: $comp (output to log only)"
+            if [[ -n $LKS_LOGFILE ]]; then "$c" >>"$LKS_LOGFILE" 2>&1 || lks_warn "$comp exited non-zero"
+            else "$c" >/dev/null 2>&1 || lks_warn "$comp exited non-zero"; fi
+        else
+            lks_vlog "companion $comp not present; skipped"
+        fi
+    done
+fi
+
+lks_compute_summary
+lks_log "score ${LKS_SCORE}/100, coverage ${LKS_COVERAGE}%, FAIL ${LKS_CNT[FAIL]}, SKIPPED ${LKS_CNT[SKIPPED]}"
+
+render() { case $FORMAT in text) lks_render_text ;; json) lks_render_json ;; csv) lks_render_csv ;; esac; }
+if [[ -n $OUTPUT ]]; then
+    render >"$OUTPUT" || { echo "lks-audit: cannot write $OUTPUT" >&2; exit 4; }
+    lks_log "report written to $OUTPUT"
+else
+    render || true
+fi
+
+# ------------------------------------------------------------- exit code -----
+declare -A RANK=([info]=0 [low]=1 [medium]=2 [high]=3 [critical]=4)
+worst=${RANK[$LKS_WORST_FAIL]:-0}
+[[ $LKS_WORST_FAIL == none ]] && worst=-1
+if (( worst < ${RANK[$FAIL_ON]} )); then exit 0
+elif (( worst >= 3 )); then exit 2
+else exit 1; fi

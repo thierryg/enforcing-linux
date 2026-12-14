@@ -1,0 +1,68 @@
+# AppArmor profile applied by systemd (AppArmorProfile=) to a service:
+# "metrics-exporter", a small HTTP exporter written in any language.
+# Policy ABI: AppArmor 3.0
+#
+# No attachment path: systemd calls aa_change_onexec() (libapparmor) before
+# exec'ing ExecStart=, so the profile is selected by name, independently of
+# the binary path. If the profile is not loaded, the unit FAILS to start
+# (AppArmorProfile=metrics-exporter) unless the name is prefixed with "-"
+# (AppArmorProfile=-metrics-exporter), see systemd.exec(5).
+#
+# The systemd sandbox (see metrics-exporter.service) and this profile are
+# complementary: systemd builds the mount namespace and drops capabilities,
+# AppArmor mediates what the process may do inside it, including after
+# a compromise that would escape a purely namespace-based view.
+#
+# [LAB ONLY] apparmor_parser -r metrics-exporter   [ROOT REQUIRED: policy load]
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+profile metrics-exporter flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+
+  deny capability,
+
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+  deny network raw,
+  deny network packet,
+  deny network netlink,
+
+  /usr/local/bin/metrics-exporter mr,
+  /etc/metrics-exporter/ r,
+  /etc/metrics-exporter/*.yaml r,
+
+  # read-only sources of metrics
+  @{PROC}/loadavg r,
+  @{PROC}/meminfo r,
+  @{PROC}/stat r,
+  @{PROC}/uptime r,
+  @{PROC}/diskstats r,
+  @{PROC}/net/dev r,
+  @{PROC}/@{pid}/stat r,
+  @{PROC}/@{pid}/fd/ r,
+  /sys/class/net/ r,
+  /sys/class/net/** r,
+  /sys/devices/** r,
+  /sys/fs/cgroup/** r,
+
+  # StateDirectory=metrics-exporter, RuntimeDirectory=metrics-exporter
+  owner /var/lib/metrics-exporter/ rw,
+  owner /var/lib/metrics-exporter/** rwk,
+  owner /run/metrics-exporter/ rw,
+  owner /run/metrics-exporter/** rwk,
+  /run/systemd/notify w,            # Type=notify
+  /run/systemd/journal/socket w,
+  /run/systemd/journal/stdout rw,
+
+  deny /{usr/,}{s,}bin/** x,
+  deny /tmp/** mx,
+  deny @{PROC}/sys/** w,
+  deny /sys/** w,
+
+  signal (receive) peer=unconfined,  # systemd (PID 1) is unconfined
+}

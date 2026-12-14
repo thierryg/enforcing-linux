@@ -12,3 +12,8 @@ vmlinux.h
 target/
 __pycache__/
 *.pyc
+*.bpf.o
+*.skel.h
+*.a
+*.so
+*.ko.*

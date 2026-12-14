@@ -1,0 +1,80 @@
+## /etc/audit/rules.d/lks-ref-e.rules
+## LKS reference architecture E -- network firewall and gateway
+## Syntax: auditctl(8), audit.rules(7). Loaded by augenrules(8) (last -D first,
+## last -b/-f next, last -e at the end).
+## Syscall names exist on both x86_64 and aarch64 (checked with ausyscall).
+## Watches only name paths whose parent directory exists on every target
+## distribution; auditctl rejects a watch whose parent is missing, and
+## "auditctl -R" stops at the first failing line. Distribution-specific paths are
+## commented out below: enable the ones that exist on your system.
+## Note: the kernel itself emits NETFILTER_CFG records for every nf_tables
+## ruleset change (table/chain/rule/set add or delete) while audit is enabled,
+## so ruleset changes are recorded even when made with "nft" from memory.
+## [LAB ONLY] Install: cp lks-ref-e.rules /etc/audit/rules.d/ && augenrules --load
+
+-D
+-b 16384
+## A gateway that cannot audit should stop rather than forward unaudited:
+## 2 = panic. The HA peer takes over. Use 1 (printk) on a single gateway.
+-f 2
+--backlog_wait_time 60000
+
+-a always,exclude -F msgtype=CWD
+
+## --- Firewall and routing configuration --------------------------------------
+-w /etc/nftables.conf -p wa -k fw_config
+## -w /etc/nftables.d/ -p wa -k fw_config                 # if you split the ruleset
+## -w /etc/sysconfig/nftables.conf -p wa -k fw_config     # RHEL/Fedora path
+-w /etc/sysctl.conf -p wa -k sysctl
+-w /etc/sysctl.d/ -p wa -k sysctl
+-w /etc/systemd/network/ -p wa -k net_config
+## -w /etc/network/interfaces -p wa -k net_config         # Debian ifupdown
+## -w /etc/NetworkManager/system-connections/ -p wa -k net_config
+## -w /etc/keepalived/ -p wa -k ha_config
+## -w /etc/conntrackd/ -p wa -k ha_config
+## -w /etc/kea/ -p wa -k dhcp_config
+## -w /etc/dnsmasq.d/ -p wa -k dns_config
+
+## Programs that change the data plane: record every execution.
+-a always,exit -F path=/usr/sbin/nft -F perm=x -k fw_change
+## ip(8) is /usr/bin/ip on Debian 13 (/usr/sbin/ip is a symlink there, and audit does
+## not follow symlinks) but /usr/sbin/ip on RHEL; enable the line for your system:
+## -a always,exit -F path=/usr/bin/ip -F perm=x -F auid>=1000 -F auid!=unset -k net_change
+-a always,exit -F path=/usr/sbin/sysctl -F perm=x -F auid>=1000 -F auid!=unset -k sysctl
+
+## Runtime writes to /proc/sys cannot be watched (audit watches do not work on
+## procfs); the sysctl(8) execution rule above and lks-audit drift checks cover them.
+
+## --- Identity, authentication, privilege -----------------------------------
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/pam.d/ -p wa -k pam
+-w /etc/sudoers -p wa -k scope
+-w /etc/sudoers.d/ -p wa -k scope
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset -k priv_cmd
+-a always,exit -F arch=b64 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k root_cmd
+
+## --- Kernel integrity ---------------------------------------------------------
+-w /boot/ -p wa -k boot
+-w /etc/modprobe.d/ -p wa -k modules
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b64 -S kexec_load,kexec_file_load -k kexec
+-a always,exit -F arch=b64 -S bpf -k bpf
+-a always,exit -F arch=b64 -S ptrace -k ptrace
+
+## --- Raw packet access (sniffers, tunnel/backdoor tools) ----------------------
+## socket(AF_PACKET=17, ...) by a non-system user.
+-a always,exit -F arch=b64 -S socket -F a0=17 -F auid>=1000 -F auid!=unset -k raw_socket
+
+## --- Time ---------------------------------------------------------------------
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time_change
+-w /etc/localtime -p wa -k time_change
+
+## On x86_64 gateways ia32_emulation=0 removes the 32-bit ABI; otherwise add:
+## -a always,exit -F arch=b32 -S all -k compat_syscall
+
+-e 2

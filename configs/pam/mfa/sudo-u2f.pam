@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# FIDO2/U2F security key for sudo (pam_u2f, Yubico).
+# Packages: Debian/Ubuntu libpam-u2f; Fedora pam-u2f (RHEL: EPEL pam-u2f);
+# SUSE pam_u2f; Arch pam-u2f; Alpine pam-u2f [VERIFY: Alpine package name].
+#
+# Enrolment, as the user, with the key inserted (touch when it blinks):
+#   pamu2fcfg -u "$USER" -o pam://"$(hostname)" -i pam://"$(hostname)" \
+#        | sudo tee -a /etc/u2f_mappings
+#   sudo chmod 0644 /etc/u2f_mappings      # root-owned, central mapping file
+# Add "-N" (pin-verification) to pamu2fcfg to require the FIDO2 PIN too.
+#
+# Put ONE of the following at the top of /etc/pam.d/sudo, before the
+# common-auth / system-auth include. Keep a root shell open while testing.
+
+# a) Key AND password (two factors):
+auth    required    pam_u2f.so authfile=/etc/u2f_mappings cue origin=pam://myhost appid=pam://myhost
+
+# b) Key INSTEAD of the password (one factor, phishing-resistant):
+#auth   sufficient  pam_u2f.so authfile=/etc/u2f_mappings cue origin=pam://myhost appid=pam://myhost

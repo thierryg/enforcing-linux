@@ -1,0 +1,85 @@
+policy_module(local_pgsql, 1.0.0)
+
+########################################
+#
+# Purpose:
+#  1. Relocate the PostgreSQL cluster to /srv/pgsql (data, WAL, logs)
+#     with the distribution's own types (postgresql_db_t,
+#     postgresql_log_t) so that postgresql_t keeps working unchanged.
+#  2. Confine the nightly logical backup job in pgbackup_t: it may talk
+#     to the server over the local UNIX socket and write dumps to
+#     /srv/backup/pgsql, and nothing else (no network, no home dirs,
+#     no reading the raw data files).
+#
+
+########################################
+#
+# Declarations
+#
+
+gen_require(`
+	type postgresql_db_t, postgresql_log_t;
+')
+
+type pgbackup_t;
+type pgbackup_exec_t;
+init_daemon_domain(pgbackup_t, pgbackup_exec_t)
+
+type pgbackup_data_t;
+files_type(pgbackup_data_t)
+
+type pgbackup_tmp_t;
+files_tmp_file(pgbackup_tmp_t)
+
+# The unit sets NoNewPrivileges=yes. With the nnp_nosuid_transition
+# policy capability (Fedora, RHEL 8+, Debian 13), an exec under NNP may
+# only change domain if init_t holds process2:nnp_transition on the
+# target (otherwise execve fails with EPERM and an AVC on process2).
+# Some base policies already grant this through an attribute; stating it
+# here keeps the module self-contained.
+gen_require(`
+	type init_t;
+')
+allow init_t pgbackup_t:process2 { nnp_transition nosuid_transition };
+
+########################################
+#
+# pgbackup_t local policy
+#
+
+allow pgbackup_t self:process { signal sigchld };
+allow pgbackup_t self:fifo_file rw_fifo_file_perms;
+allow pgbackup_t self:unix_stream_socket create_stream_socket_perms;
+
+# The job is a shell script running pg_dump/zstd from /usr/bin.
+corecmd_exec_shell(pgbackup_t)
+corecmd_exec_bin(pgbackup_t)
+
+# Talk to postgresql_t through /run/postgresql/.s.PGSQL.5432 only.
+postgresql_stream_connect(pgbackup_t)
+
+# Write dumps.
+manage_dirs_pattern(pgbackup_t, pgbackup_data_t, pgbackup_data_t)
+manage_files_pattern(pgbackup_t, pgbackup_data_t, pgbackup_data_t)
+
+manage_files_pattern(pgbackup_t, pgbackup_tmp_t, pgbackup_tmp_t)
+files_tmp_filetrans(pgbackup_t, pgbackup_tmp_t, file)
+
+files_read_etc_files(pgbackup_t)
+files_read_usr_files(pgbackup_t)
+kernel_read_system_state(pgbackup_t)
+dev_read_urand(pgbackup_t)
+miscfiles_read_localization(pgbackup_t)
+logging_send_syslog_msg(pgbackup_t)
+
+# pg_dump resolves the postgres OS user (peer authentication).
+# Fedora/RHEL label /etc/passwd passwd_file_t and provide
+# auth_read_passwd(); Debian refpolicy labels it etc_t (covered by
+# files_read_etc_files above). Interfaces are m4 macros, so ifdef()
+# selects whichever exists in the installed headers.
+ifdef(`auth_read_passwd',`
+	auth_read_passwd(pgbackup_t)
+')
+
+# Intent: the backup job never reads the cluster files directly.
+neverallow pgbackup_t { postgresql_db_t postgresql_log_t }:file { read write open };

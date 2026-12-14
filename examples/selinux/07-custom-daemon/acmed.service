@@ -1,0 +1,26 @@
+[Unit]
+Description=acmed example daemon (SELinux domain acmed_t)
+After=network-online.target
+
+[Service]
+Type=notify
+User=acmed
+Group=acmed
+ExecStart=/usr/sbin/acmed --config /etc/acmed/acmed.toml
+StateDirectory=acmed
+LogsDirectory=acmed
+RuntimeDirectory=acmed
+ConfigurationDirectory=acmed
+# systemd hardening complements the SELinux domain (chapter 16).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

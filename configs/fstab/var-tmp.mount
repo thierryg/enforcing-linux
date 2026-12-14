@@ -1,0 +1,24 @@
+# /etc/systemd/system/var-tmp.mount — /var/tmp as a hardened bind mount
+# [LAB ONLY] Requires the source directory: install -d -m 1777 /var/lib/vartmp
+# Install: cp var-tmp.mount /etc/systemd/system/ && systemctl daemon-reload && systemctl enable var-tmp.mount
+# Package managers sometimes unpack scripts into /var/tmp: test upgrades with noexec.
+# Reference: systemd.mount(5), mount(8) "bind" + per-mount flags.
+
+[Unit]
+Description=Persistent Temporary Directory /var/tmp (hardened bind mount)
+Documentation=man:file-hierarchy(7) man:systemd.mount(5)
+DefaultDependencies=no
+Conflicts=umount.target
+Before=local-fs.target umount.target
+RequiresMountsFor=/var/lib/vartmp
+
+[Mount]
+What=/var/lib/vartmp
+Where=/var/tmp
+Type=none
+# With util-linux >= 2.27 mount(8) applies the per-mount flags of a bind in a second
+# remount step automatically.
+Options=bind,nosuid,nodev,noexec
+
+[Install]
+WantedBy=local-fs.target

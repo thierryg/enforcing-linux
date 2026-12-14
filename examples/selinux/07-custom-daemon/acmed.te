@@ -1,0 +1,142 @@
+policy_module(acmed, 1.0.0)
+
+########################################
+#
+# Purpose: a complete new domain for a custom system daemon, "acmed",
+# started by systemd from acmed.service. The daemon:
+#   * reads its configuration in /etc/acmed (acmed_conf_t);
+#   * keeps state in /var/lib/acmed (acmed_var_lib_t);
+#   * writes a PID file / UNIX socket in /run/acmed (acmed_runtime_t);
+#   * writes logs to /var/log/acmed (acmed_log_t) and to syslog;
+#   * listens on tcp/9443 (acmed_port_t);
+#   * makes outbound HTTPS calls only if the acmed_can_network_connect
+#     boolean is on (off by default).
+#
+# Style: Reference Policy conventions (declarations, then local policy
+# grouped by object, then interfaces from other modules alphabetically).
+#
+
+########################################
+#
+# Tunables
+#
+
+## <desc>
+##	<p>
+##	Allow acmed to make outbound HTTPS connections.
+##	</p>
+## </desc>
+gen_tunable(acmed_can_network_connect, false)
+
+########################################
+#
+# Declarations
+#
+
+type acmed_t;
+type acmed_exec_t;
+init_daemon_domain(acmed_t, acmed_exec_t)
+
+type acmed_unit_file_t;
+init_unit_file(acmed_unit_file_t)
+
+type acmed_conf_t;
+files_config_file(acmed_conf_t)
+
+type acmed_var_lib_t;
+files_type(acmed_var_lib_t)
+
+type acmed_log_t;
+logging_log_file(acmed_log_t)
+
+type acmed_tmp_t;
+files_tmp_file(acmed_tmp_t)
+
+# Debian refpolicy renamed the "pid" interfaces to "runtime" in 2020;
+# Fedora/RHEL policy keeps files_pid_file(). Interfaces are m4 macros, so
+# ifdef() picks the one present in the installed headers.
+type acmed_runtime_t;
+ifdef(`files_runtime_file',`
+	files_runtime_file(acmed_runtime_t)
+',`
+	files_pid_file(acmed_runtime_t)
+')
+
+type acmed_port_t;
+corenet_port(acmed_port_t)
+
+# The unit sets NoNewPrivileges=yes. With the nnp_nosuid_transition
+# policy capability (Fedora, RHEL 8+, Debian 13), an exec under NNP may
+# only change domain if init_t holds process2:nnp_transition on the
+# target (otherwise execve fails with EPERM and an AVC on process2).
+# Some base policies already grant this through an attribute; stating it
+# here keeps the module self-contained.
+gen_require(`
+	type init_t;
+')
+allow init_t acmed_t:process2 { nnp_transition nosuid_transition };
+
+########################################
+#
+# acmed_t local policy
+#
+
+# No capabilities at all: the unit runs as User=acmed and binds 9443.
+dontaudit acmed_t self:capability { dac_override dac_read_search };
+allow acmed_t self:process { signal sigchld signull getsched };
+allow acmed_t self:fifo_file rw_fifo_file_perms;
+allow acmed_t self:unix_stream_socket create_stream_socket_perms;
+allow acmed_t self:unix_dgram_socket create_socket_perms;
+allow acmed_t self:tcp_socket create_stream_socket_perms;
+
+# Configuration: read only.
+list_dirs_pattern(acmed_t, acmed_conf_t, acmed_conf_t)
+read_files_pattern(acmed_t, acmed_conf_t, acmed_conf_t)
+files_search_etc(acmed_t)
+
+# State.
+manage_dirs_pattern(acmed_t, acmed_var_lib_t, acmed_var_lib_t)
+manage_files_pattern(acmed_t, acmed_var_lib_t, acmed_var_lib_t)
+files_var_lib_filetrans(acmed_t, acmed_var_lib_t, dir)
+
+# Logs: append is enough for a well-behaved daemon; rotation is done by
+# logrotate (logrotate_t), not by the daemon.
+allow acmed_t acmed_log_t:dir { search add_name getattr };
+allow acmed_t acmed_log_t:file { create append_file_perms };
+logging_log_filetrans(acmed_t, acmed_log_t, { file dir })
+
+# Runtime directory: PID file and control socket.
+manage_dirs_pattern(acmed_t, acmed_runtime_t, acmed_runtime_t)
+manage_files_pattern(acmed_t, acmed_runtime_t, acmed_runtime_t)
+manage_sock_files_pattern(acmed_t, acmed_runtime_t, acmed_runtime_t)
+ifdef(`files_runtime_filetrans',`
+	files_runtime_filetrans(acmed_t, acmed_runtime_t, { dir file sock_file })
+',`
+	files_pid_filetrans(acmed_t, acmed_runtime_t, { dir file sock_file })
+')
+
+manage_files_pattern(acmed_t, acmed_tmp_t, acmed_tmp_t)
+files_tmp_filetrans(acmed_t, acmed_tmp_t, file)
+
+# Listen on tcp/9443 only.
+allow acmed_t acmed_port_t:tcp_socket name_bind;
+corenet_tcp_bind_generic_node(acmed_t)
+
+kernel_read_system_state(acmed_t)
+dev_read_urand(acmed_t)
+dev_read_rand(acmed_t)
+files_read_etc_files(acmed_t)
+files_read_usr_files(acmed_t)
+logging_send_syslog_msg(acmed_t)
+miscfiles_read_localization(acmed_t)
+miscfiles_read_generic_certs(acmed_t)
+
+# Name resolution is unconditional: sysnet_dns_name_resolve() contains
+# optional_policy blocks, which checkmodule does not accept inside a
+# conditional (tunable_policy) block. Resolving names without any TCP
+# connect permission does not let the daemon reach anything.
+sysnet_dns_name_resolve(acmed_t)
+
+tunable_policy(`acmed_can_network_connect',`
+	corenet_tcp_connect_http_port(acmed_t)
+')

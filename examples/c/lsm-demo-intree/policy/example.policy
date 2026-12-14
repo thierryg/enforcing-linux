@@ -1,0 +1,21 @@
+# Example policy for the enforcer LSM (lab VM only).
+# Paths must exist when the policy is written: they are resolved to inodes.
+
+# Nobody may execute these (global deny-list).
+deny_exec /usr/bin/nc.openbsd
+
+# Executing this marks the new process (and its descendants) as confined.
+confine /usr/local/bin/untrusted-app
+
+# Confined tasks may not open these.
+deny_open /etc/shadow
+deny_open /etc/ssh/ssh_host_ed25519_key
+
+# Confined tasks may not reach the cloud metadata service or RFC 1918 space.
+deny_connect 169.254.169.254/32
+deny_connect 10.0.0.0/8
+deny_connect 192.168.0.0/16 22
+deny_connect fd00::/8
+
+# Confined tasks may not trigger kernel module autoloading.
+deny_modreq confined

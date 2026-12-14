@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# backup-etc.timer - start backup-etc.service once a day.
+
+[Unit]
+Description=Daily /etc archive
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+# Spread the load across a fleet and avoid a thundering herd at 02:30.
+RandomizedDelaySec=45min
+# Run at next boot if the machine was off at the scheduled time.
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,57 @@
+# /var/lib/kubelet/config.yaml (excerpt) — Reference architecture G (Kubernetes worker)
+# Field names checked against https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/
+# Merge with the fields your installer generates (clusterDNS, clusterDomain, staticPodPath, ...).
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+authentication:
+  anonymous:
+    enabled: false            # CIS 4.2.1
+  webhook:
+    enabled: true             # TokenReview for bearer tokens
+    cacheTTL: 2m
+  x509:
+    clientCAFile: /etc/kubernetes/pki/ca.crt
+authorization:
+  mode: Webhook               # SubjectAccessReview; never AlwaysAllow (CIS 4.2.2)
+  webhook:
+    cacheAuthorizedTTL: 5m
+    cacheUnauthorizedTTL: 30s
+readOnlyPort: 0               # no unauthenticated 10255 (CIS 4.2.4)
+protectKernelDefaults: true   # requires configs/reference/G/99-lks-ref-g.conf (CIS 4.2.6)
+makeIPTablesUtilChains: true
+seccompDefault: true          # RuntimeDefault for pods without a profile
+rotateCertificates: true      # client cert rotation
+serverTLSBootstrap: true      # serving cert from certificates.k8s.io (needs CSR approver)
+tlsMinVersion: VersionTLS12
+tlsCipherSuites:
+  - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+  - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+  - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+  - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+  - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+podPidsLimit: 4096
+failSwapOn: true
+cgroupDriver: systemd
+containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+# containerRuntimeEndpoint: unix:///var/run/crio/crio.sock
+enableDebuggingHandlers: true # backs exec/attach/logs/port-forward; keep true
+enableProfilingHandler: false # removes /debug/pprof
+enableDebugFlagsHandler: false
+enableSystemLogHandler: false # removes /logs (node log query)
+enableContentionProfiling: false
+containerLogMaxSize: 50Mi
+containerLogMaxFiles: 5
+kubeReserved:
+  cpu: 200m
+  memory: 512Mi
+systemReserved:
+  cpu: 200m
+  memory: 512Mi
+enforceNodeAllocatable:
+  - pods
+shutdownGracePeriod: 60s
+shutdownGracePeriodCriticalPods: 20s
+allowedUnsafeSysctls: []
+# Requires the KubeletEnsureSecretPulledImages feature gate [VERIFY: maturity in your minor]
+# imagePullCredentialsVerificationPolicy: NeverVerifyPreloadedImages

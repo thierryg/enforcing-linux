@@ -1,0 +1,87 @@
+#!/usr/sbin/nft -f
+# LKS reference architecture A -- hardened workstation
+# Linux Kernel Security & System Hardening, docs/23-reference-architectures/23.A-hardened-workstation.md
+#
+# Policy: no inbound services, default-deny ingress and forward, allow-listed egress.
+# IPv4 and IPv6 are handled by one "inet" table.
+# Validate (no root, nothing applied to the host):  unshare -rn nft -c -f nftables.nft
+# [LAB ONLY] Install: see README.md in this directory.
+
+flush ruleset
+
+# Resolvers the workstation may query directly. With systemd-resolved, the stub
+# listens on 127.0.0.53 (loopback, always allowed) and only resolved talks upstream.
+define DNS_V4 = { 192.0.2.53, 192.0.2.54 }
+define DNS_V6 = { 2001:db8::53 }
+# Corporate VPN concentrator (WireGuard), if any.
+define VPN_V4 = { 198.51.100.10 }
+
+table inet lks_filter {
+
+	# Ports a browser, mail client, git and package manager need.
+	set egress_tcp {
+		type inet_service
+		elements = { 22, 80, 443, 465, 587, 993, 9418 }
+	}
+
+	set egress_udp {
+		type inet_service
+		elements = { 123, 443 }          # NTP, QUIC (HTTP/3)
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iif "lo" accept
+		ct state invalid drop
+		ct state established,related accept
+
+		# IPv6 neighbor discovery and essential ICMPv6 (RFC 4890) before the RPF check.
+		meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+
+		# Strict reverse-path filter: drop packets that would not be routed back out
+		# of the interface they arrived on (anti-spoofing, both families).
+		fib saddr . iif oif missing drop
+
+		meta l4proto icmp icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+		icmp type echo-request limit rate 5/second accept
+		icmpv6 type echo-request limit rate 5/second accept
+
+		# DHCPv6 replies from on-link servers (DHCPv4 clients use packet sockets and
+		# are not affected by this hook, but an explicit rule documents intent).
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		udp sport 67 udp dport 68 accept
+
+		limit rate 6/minute burst 10 packets log prefix "lks-A in-drop: " level info
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		# A workstation never routes. Container/VM tooling that needs forwarding
+		# must add its own, narrowly scoped table (see 23.F).
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oif "lo" accept
+		ct state invalid drop
+		ct state established,related accept
+
+		meta l4proto { icmp, ipv6-icmp } accept
+
+		ip daddr $DNS_V4 meta l4proto { tcp, udp } th dport { 53, 853 } accept
+		ip6 daddr $DNS_V6 meta l4proto { tcp, udp } th dport { 53, 853 } accept
+
+		udp dport 67 accept                        # DHCPv4 requests
+		ip6 daddr ff02::1:2 udp dport 547 accept   # DHCPv6 requests
+		ip daddr $VPN_V4 udp dport 51820 accept    # WireGuard
+
+		tcp dport @egress_tcp accept
+		udp dport @egress_udp accept
+
+		# Everything else: log (rate limited) and reject so applications fail fast.
+		limit rate 6/minute burst 10 packets log prefix "lks-A out-reject: " level info
+		reject with icmpx type admin-prohibited
+	}
+}

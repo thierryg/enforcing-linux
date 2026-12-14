@@ -1,0 +1,36 @@
+# AppArmor 4.x variant of acme-agent: egress limited to the reporting
+# endpoint, user namespaces and io_uring explicitly refused, rule priority.
+# Requires apparmor >= 4.1 for "priority=" (VERIFY: priority qualifier was
+# introduced in the 4.1 policy language; apparmor.d(5) 4.1.0 documents it).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile acme-agent-v4 /opt/acme/bin/acme-agent {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/openssl>
+  include <abstractions/ssl_certs>
+
+  deny capability,
+  deny userns,
+  deny io_uring,
+  deny mqueue,
+
+  network (create, getattr, setattr, getopt, setopt, shutdown) inet stream,
+  network (create, getattr, setattr, getopt, setopt, shutdown) inet dgram,
+  # HTTPS to the reporting endpoint only (documentation prefix 192.0.2.0/24)
+  network (connect, send, receive) inet stream peer=(ip=192.0.2.10 port=443),
+  network (connect, send, receive) inet dgram peer=(port=53),
+
+  /opt/acme/bin/acme-agent mr,
+  /opt/acme/lib/** mr,
+  /etc/acme/** r,
+  owner /var/lib/acme/** rwk,
+
+  # broad read of /etc/acme above, but a higher-priority deny wins for keys
+  priority=10 deny /etc/acme/keys/** rw,
+
+  /opt/acme/libexec/acme-collect Px -> acme-collect,
+}

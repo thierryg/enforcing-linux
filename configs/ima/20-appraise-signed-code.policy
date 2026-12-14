@@ -1,0 +1,24 @@
+# 20-appraise-signed-code.policy  (APPRAISAL: BLOCKS on failure when ima_appraise=enforce)
+# Use: cat 00-pseudo-fs-exclusions.policy 10-measure-tcb.policy 20-appraise-signed-code.policy
+# Requirements:
+#   * CONFIG_IMA_APPRAISE=y, CONFIG_INTEGRITY_SIGNATURE=y, CONFIG_INTEGRITY_ASYMMETRIC_KEYS=y,
+#     CONFIG_IMA_APPRAISE_MODSIG=y (for "|modsig"), and a public key on the .ima keyring
+#     (CONFIG_INTEGRITY_TRUSTED_KEYRING=y: the key must be signed by a key on
+#      .builtin_trusted_keys or .secondary_trusted_keys).
+#   * Every executable, shared library and module on the appraised filesystems must carry a
+#     security.ima signature (evmctl ima_sign ...) or, for modules/kernels, an appended modsig.
+#   * Test with ima_appraise=log first. [LAB ONLY] An incomplete labeling bricks boot.
+#
+# Code: execve, executable mmap (shared libraries), modules, firmware, kexec.
+appraise func=BPRM_CHECK appraise_type=imasig appraise_algos=sha256,sha384,sha512
+appraise func=MMAP_CHECK mask=MAY_EXEC appraise_type=imasig appraise_algos=sha256,sha384,sha512
+# Kernel modules: accept an IMA xattr signature OR the regular appended module signature.
+appraise func=MODULE_CHECK appraise_type=imasig|modsig
+appraise func=FIRMWARE_CHECK appraise_type=imasig
+appraise func=KEXEC_KERNEL_CHECK appraise_type=imasig|modsig
+appraise func=KEXEC_INITRAMFS_CHECK appraise_type=imasig
+# The policy itself: a new policy may only be loaded from a signed file
+# (echo /etc/ima/ima-policy > /sys/kernel/security/ima/policy), not written rule by rule.
+appraise func=POLICY_CHECK appraise_type=imasig
+# Restrict which algorithms may be written into security.ima (SETXATTR_CHECK: kernel 5.19+ [VERIFY]).
+appraise func=SETXATTR_CHECK appraise_algos=sha256,sha384,sha512

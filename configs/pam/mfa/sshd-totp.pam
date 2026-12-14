@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# TOTP second factor for sshd, used with (configs/ssh/sshd_config):
+#   Match Group admins
+#       KbdInteractiveAuthentication yes
+#       AuthenticationMethods publickey,keyboard-interactive:pam
+# sshd first verifies the key, then runs the PAM "auth" stack through
+# keyboard-interactive. That stack must therefore ask ONLY for the TOTP code,
+# not for the Unix password.
+#
+# Debian/Ubuntu (/etc/pam.d/sshd): comment out "@include common-auth" and add
+#   the auth line below in its place. Package: libpam-google-authenticator.
+# RHEL/Fedora/Rocky/Alma (/etc/pam.d/sshd): comment out
+#   "auth substack password-auth" and add the line below. Package:
+#   google-authenticator (EPEL on RHEL-family; in Fedora proper).
+#   SELinux: the secret must carry a label sshd may read; keeping it in
+#   ~/.ssh/ (ssh_home_t) with secret=${HOME}/.ssh/.google_authenticator is
+#   the usual approach. [VERIFY: current Fedora/RHEL guidance]
+# SUSE: package google-authenticator-libpam. Arch: libpam-google-authenticator.
+#
+# Enrolment, as the user (time-based, no reuse, rate limit 3 per 30 s,
+# window of 3 codes; prints the secret, a QR code and scratch codes):
+#   google-authenticator -t -d -f -r 3 -R 30 -w 3
+# Never use "nullok" in production: it lets users without a secret skip MFA.
+
+auth    required    pam_google_authenticator.so echo_verification_code
+
+# Alternative without per-user secrets in $HOME (oath-toolkit, package
+# libpam-oath / pam_oath): secrets in a root-owned file.
+#auth   required    pam_oath.so usersfile=/etc/users.oath window=3 digits=6

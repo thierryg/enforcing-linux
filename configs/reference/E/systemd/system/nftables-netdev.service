@@ -1,0 +1,28 @@
+# /etc/systemd/system/nftables-netdev.service  -- see systemd.service(5)
+# Loads the netdev ingress table and flowtable once the interfaces exist.
+# The main nftables.service runs before network-pre.target, when VLAN, bridge or
+# bond devices created by the network manager may not exist yet.
+[Unit]
+Description=LKS netdev ingress filter (architecture E)
+Requires=nftables.service
+After=nftables.service network-online.target
+Wants=network-online.target
+# "flush ruleset" in the main file also removes these tables: reload them with it.
+ReloadPropagatedFrom=nftables.service
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables-netdev-ingress.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables-netdev-ingress.nft
+ExecStop=-/usr/sbin/nft delete table netdev lks_wan_ingress
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Nightly PostgreSQL logical backup (SELinux domain pgbackup_t)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/usr/local/sbin/pg-nightly-dump
+# Defense in depth on top of SELinux (see chapter 16).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/backup/pgsql
+PrivateTmp=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=

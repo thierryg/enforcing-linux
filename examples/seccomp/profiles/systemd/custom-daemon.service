@@ -1,0 +1,56 @@
+# custom-daemon.service - full unit for the reference daemon echod
+# (../custom-daemon/echod.c). Syscall surface equivalent to
+# ../oci/custom-daemon.json. Install: copy echod to /usr/local/bin and this
+# unit to /etc/systemd/system/, then: systemctl daemon-reload && systemctl start custom-daemon
+# Requires systemd >= 247 for SystemCallLog=; everything else works on 245+.
+[Unit]
+Description=Reference epoll echo daemon (seccomp allowlist example)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/echod 8099
+DynamicUser=yes
+
+# --- credentials and capabilities --------------------------------------------
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# --- seccomp -------------------------------------------------------------------
+# Allowlist. @default (execve, exit, mmap, futex, clock_*, ...) is implicitly
+# included by systemd in every allowlist. The dynamic loader runs AFTER the
+# filter is installed (it is applied just before execve), so openat/fstat/
+# newfstatat/access/readlink are required even though echod itself never opens
+# a file.
+SystemCallFilter=@basic-io @io-event @network-io @signal
+SystemCallFilter=openat newfstatat fstat access readlink
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+# During roll-out, log instead of deny for a few days (systemd >= 247):
+#SystemCallLog=~@basic-io @io-event @network-io @signal
+
+# --- argument-level controls systemd implements with seccomp ------------------
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+# --- filesystem / kernel interfaces (mount namespace based) -------------------
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

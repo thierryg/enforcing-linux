@@ -1,0 +1,62 @@
+# LKS reference architecture A -- hardened workstation: kernel command line
+# Every parameter is documented in Documentation/admin-guide/kernel-parameters.txt
+# (checked against Linux 6.12.121 and 7.4-rc6 trees). Lines starting with '#'
+# are comments; join the non-comment lines with spaces to build the command line.
+#
+# Debian/Ubuntu (GRUB):   /etc/default/grub -> GRUB_CMDLINE_LINUX="..." ; update-grub
+# RHEL/Fedora (BLS):      grubby --update-kernel=ALL --args="..."
+# SUSE (GRUB2-BLS/sdboot): /etc/kernel/cmdline then sdbootutil, or /etc/default/grub + grub2-mkconfig
+# UKI (systemd-boot):     /etc/kernel/cmdline, then rebuild the UKI (ukify / kernel-install)
+# [LAB ONLY] test on a VM with a working rescue entry first.
+
+# Major LSM for Debian/Ubuntu/SUSE<=15 (AppArmor). Use selinux instead of apparmor
+# on Fedora/RHEL/SLES 16. capability is always first; ima/evm are always last.
+lsm=landlock,lockdown,yama,apparmor,bpf
+
+# Lockdown: integrity blocks writes to kernel memory, unsigned modules, kexec of
+# unsigned images, /dev/mem, raw MSR writes and hibernation. "confidentiality"
+# would also block kprobes/perf reading kernel memory and break some tooling.
+lockdown=integrity
+
+# Refuse unsigned modules even if Secure Boot is off (DKMS modules must be MOK-signed).
+module.sig_enforce=1
+
+# Zero heap allocations and freed memory (1-5% CPU on most desktop loads).
+init_on_alloc=1
+init_on_free=1
+
+# Separate slab caches (no merging) and randomize page allocator free lists.
+slab_nomerge
+page_alloc.shuffle=1
+
+# Per-syscall kernel stack offset randomization.
+randomize_kstack_offset=1
+
+# Remove the legacy fixed-address vsyscall page (x86_64 only; ignored on ARM64).
+vsyscall=none
+
+# Debugfs not registered at all (no /sys/kernel/debug).
+debugfs=off
+
+# /proc/PID/mem may not override page protections (6.12+; [VERIFY: introduced in 6.12]).
+proc_mem.force_override=never
+
+# DMA protection: strict IOTLB invalidation, no passthrough, and disable bus
+# mastering on PCI bridges while the EFI stub runs (Thunderbolt/USB4 DMA attacks).
+iommu.strict=1
+iommu.passthrough=0
+efi=disable_early_pci_dma
+# Intel only (AMD IOMMU is enabled by default when present):
+intel_iommu=on
+
+# x86_64 only: no 32-bit syscall ABI (removes a large, less-tested entry path).
+# Drop this line if the user needs Steam, Wine or other 32-bit binaries.
+ia32_emulation=0
+
+# Audit from early boot so processes started before auditd are attributed.
+audit=1
+audit_backlog_limit=8192
+
+# CPU vulnerability mitigations stay at the default (mitigations=auto). Do not add
+# mitigations=off. Consider mitigations=auto,nosmt only for high-risk users: it
+# disables SMT when the CPU is affected by cross-thread attacks.

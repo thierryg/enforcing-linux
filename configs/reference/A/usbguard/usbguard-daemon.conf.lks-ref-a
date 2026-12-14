@@ -1,0 +1,13 @@
+# Settings to merge into /etc/usbguard/usbguard-daemon.conf -- see usbguard-daemon.conf(5)
+# Generate the initial allow-list while only trusted devices are attached:
+#   usbguard generate-policy > /etc/usbguard/rules.conf ; chmod 0600 /etc/usbguard/rules.conf
+RuleFile=/etc/usbguard/rules.conf
+ImplicitPolicyTarget=block
+PresentDevicePolicy=apply-policy
+PresentControllerPolicy=keep
+InsertedDevicePolicy=apply-policy
+AuthorizedDefault=none
+RestoreControllerDeviceState=false
+IPCAllowedUsers=root
+IPCAllowedGroups=wheel
+AuditBackend=LinuxAudit

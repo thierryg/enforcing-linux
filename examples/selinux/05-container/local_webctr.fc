@@ -1,0 +1,4 @@
+# No file contexts: the read-only content directory on the host is
+# labeled with the distribution type container_ro_file_t, e.g.
+#   semanage fcontext -a -t container_ro_file_t '/srv/www/shop(/.*)?'
+#   restorecon -RFv /srv/www/shop
