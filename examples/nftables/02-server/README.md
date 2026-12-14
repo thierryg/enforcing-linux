@@ -37,3 +37,7 @@ One public interface (`PUBLIC_IF`) running dual-stack, possibly with a DHCP or S
 - The egress allowlist uses IP addresses. CDN-hosted mirrors change addresses, so point the server at a fixed proxy or a local mirror.
 - `ct count` limits per /64 can penalize many users behind one IPv6 /64 or one carrier-grade NAT address. Tune `64` for your audience.
 - Outbound HTTP to arbitrary sites (webhooks, OAuth, ACME) is blocked by design. Add explicit destinations, or an egress proxy.
+
+## Functional-test finding
+
+The output chain has a narrow exception, placed before `ct state invalid drop`, for the local socket's SYN-ACK to a SYNPROXY-replayed SYN. conntrack marks that SYN-ACK INVALID at LOCAL_OUT. See [10.11 §4.1](../../../docs/10-network-security/10.11-nftables-reference-rulesets.md#41-two-synproxy-traps-found-by-the-functional-tests-2026-12-14).

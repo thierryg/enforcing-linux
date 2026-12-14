@@ -165,6 +165,12 @@ table inet filter {
         type filter hook output priority filter; policy drop;
 
         oif lo accept
+        # SYNPROXY, local server: the listening socket's SYN-ACK (answering the
+        # SYN that synproxy replays to it) is classified INVALID by conntrack at
+        # LOCAL_OUT, because nf_synproxy only rewrites it later at POST_ROUTING.
+        # Without this rule the handshake stalls when output policy is drop
+        # (found by functional-test.sh; tested on 6.8 / nft 1.0.2).
+        tcp sport @synproxy_ports tcp flags & (syn|ack) == (syn|ack) ct state invalid accept
         ct state vmap { invalid : drop, established : accept, related : accept }
 
         # SYNPROXY's own SYN-ACK/handshake packets are generated locally and

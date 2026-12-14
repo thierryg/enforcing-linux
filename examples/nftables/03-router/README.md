@@ -34,3 +34,7 @@ The router itself serves DNS, DHCP, DHCPv6 and NTP to the LAN. IPv4 is masquerad
 - Offloaded flows **bypass the forward chain**. After tightening the policy, flush affected conntrack entries (`conntrack -D …`) or reload.
 - Strict RPF breaks multihomed or asymmetric routing. Use loose mode there.
 - Without NPTv6, IPv6 LAN hosts are globally addressed. The stateful forward policy is what protects them.
+
+## Functional-test finding
+
+SYNPROXY on WAN SSH applies only to `MGMT_WAN4/6`. SYNPROXY completes handshakes before the input policy, so proxying every source would make tcp/22 look open to the whole Internet. See [10.11 §4.1](../../../docs/10-network-security/10.11-nftables-reference-rulesets.md#41-two-synproxy-traps-found-by-the-functional-tests-2026-12-14).

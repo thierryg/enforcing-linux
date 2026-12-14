@@ -2,7 +2,7 @@
 
 > **Kernel baseline:** 6.12 LTS / 6.18 LTS (notes for 7.x marked; checks are version-gated down to 4.x) ·
 > **Distributions:** Debian, Ubuntu, RHEL/Fedora/Rocky/Alma, SUSE, Arch, Gentoo, Alpine, Void, NixOS, embedded (detection for all SPEC §3 families) ·
-> **Tools:** bash ≥ 4.4, Python ≥ 3.8 (tested 3.10), Go ≥ 1.18, rustc ≥ 1.70 (tested 1.75), GCC ≥ 9 (tested 11.4), shellcheck 0.10 ·
+> **Tools:** bash ≥ 4.4, Python ≥ 3.8 (tested 3.10), Go ≥ 1.18, rustc ≥ 1.70 (tested 1.75), GCC ≥ 9 (tested 11.4), shellcheck 0.11 ·
 > **Architectures:** x86_64, ARM64 · **Maturity:** stable (toolkit 1.0.0) ·
 > **Verified:** 2026-12-14 on Ubuntu 22.04.5 / 6.8.0-149-generic (unprivileged) and in 8 distribution containers; sources in each section's verification log
 

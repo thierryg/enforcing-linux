@@ -86,7 +86,13 @@ table inet filter {
         fib saddr . iif oif missing counter drop
 
         # SSH management on WAN is SYNPROXY-protected.
-        iifname $WAN_IF tcp dport 22 tcp flags & (fin|syn|rst|ack) == syn notrack
+        # Only management prefixes reach SYNPROXY: SYNPROXY completes the
+        # handshake itself (cookie SYN-ACK) BEFORE the input policy runs, so
+        # proxying every source would make tcp/22 look open to the whole
+        # Internet (found by functional-test.sh). Other sources stay tracked
+        # and hit the input policy drop.
+        iifname $WAN_IF ip  saddr $MGMT_WAN4 tcp dport 22 tcp flags & (fin|syn|rst|ack) == syn notrack
+        iifname $WAN_IF ip6 saddr $MGMT_WAN6 tcp dport 22 tcp flags & (fin|syn|rst|ack) == syn notrack
     }
 
     # ---- INPUT (traffic to the router itself) ---------------------------------
@@ -97,7 +103,8 @@ table inet filter {
         ip  daddr 127.0.0.0/8 counter drop
         ip6 daddr ::1 counter drop
 
-        iifname $WAN_IF tcp dport 22 ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+        iifname $WAN_IF ip  saddr $MGMT_WAN4 tcp dport 22 ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
+        iifname $WAN_IF ip6 saddr $MGMT_WAN6 tcp dport 22 ct state invalid,untracked synproxy mss 1460 wscale 7 timestamp sack-perm
         ct state vmap { invalid : drop, established : accept, related : accept }
 
         meta l4proto icmp      jump icmp_in

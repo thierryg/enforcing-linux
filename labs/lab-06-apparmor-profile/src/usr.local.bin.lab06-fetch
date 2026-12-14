@@ -1,0 +1,42 @@
+# /etc/apparmor.d/usr.local.bin.lab06-fetch - LKS lab 06 hand-written profile
+#
+# Check without loading:  apparmor_parser -Q -K /etc/apparmor.d/usr.local.bin.lab06-fetch
+# Load / replace:         apparmor_parser -r   /etc/apparmor.d/usr.local.bin.lab06-fetch
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile lab06-fetch /usr/local/bin/lab06-fetch {
+  # libc, ld.so cache, locale, /dev/null, ... - read the file once:
+  # /etc/apparmor.d/abstractions/base
+  include <abstractions/base>
+
+  # ---- network: TCP only, IPv4 and IPv6 -------------------------------
+  network inet stream,
+  network inet6 stream,
+  # explicit and logged: no UDP (no DNS either - the target is an IP)
+  audit deny network inet dgram,
+  audit deny network inet6 dgram,
+
+  # ---- the program itself and its files --------------------------------
+  /usr/local/bin/lab06-fetch mr,
+  /etc/lab06/ r,
+  /etc/lab06/lab06.conf r,
+  owner /var/lib/lab06/ r,
+  owner /var/lib/lab06/report.txt rw,
+
+  # ---- things it must never read, even if a later rule allows them -----
+  # deny wins over allow; "audit" makes the denial visible in the log
+  # (plain "deny" rules are silent).
+  audit deny /etc/shadow r,
+  audit deny /etc/gshadow r,
+  audit deny @{HOME}/.ssh/** rwl,
+
+  # ---- no capabilities, no exec, no mount, no ptrace -------------------
+  # Nothing is granted, so all of them are denied. To allow a helper later:
+  #   /usr/bin/foo Px,   (its own profile)   or   /usr/bin/foo ix, (inherit)
+
+  # site-specific additions without editing this file
+  include if exists <local/usr.local.bin.lab06-fetch>
+}

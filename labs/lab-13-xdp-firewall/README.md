@@ -63,12 +63,12 @@ flowchart LR
   C -- veth pair --> X
   X -- XDP_PASS --> S --> STACK
   X -- XDP_DROP --> D[(dropped before<br/>skb allocation)]
-  subgraph BPFFS[/sys/fs/bpf/lks13 pinned/]
+  subgraph BPFFS["/sys/fs/bpf/lks13 (pinned)"]
     M4[(blocklist_v4<br/>HASH u32 → u8)]
     M6[(blocklist_v6<br/>HASH in6_addr → u8)]
     ST[(xdp_stats<br/>PERCPU_ARRAY 4 × u64)]
   end
-  X <-. lookup .-> M4 & M6
+  X -. lookup .-> M4 & M6
   X -. increment .-> ST
   CTL[run.sh block/unblock/stats<br/>= bpftool map update/delete/dump] --> M4 & M6 & ST
 ```

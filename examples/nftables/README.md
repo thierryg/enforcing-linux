@@ -116,7 +116,7 @@ Prerequisites: `kernel.unprivileged_userns_clone=1` (Debian/Ubuntu) and no LSM r
 | Void | `xbps-install nftables` (runit service `nftables`) |
 | NixOS | `networking.nftables.enable = true;` and `networking.nftables.ruleset = builtins.readFile ./ruleset.nft;` (with `networking.firewall.enable = false;` to avoid two firewalls) |
 
-Distribution firewall managers (firewalld on RHEL/Fedora/SUSE, ufw on Ubuntu) also program nftables. **Do not run one of these rulesets alongside them**: disable the manager, or translate the policy into its own model ([10.9](../../docs/10-network-security/10.9-firewall-managers.md)). Rulesets 01–06 begin with `flush ruleset` and would also wipe firewalld's tables.
+Distribution firewall managers (firewalld on RHEL/Fedora/SUSE, ufw on Ubuntu) also program nftables. **Do not run one of these rulesets alongside them**: disable the manager, or translate the policy into its own model ([10.9](../../docs/10-network-security/10.9-firewall-managers-frontends.md)). Rulesets 01–06 begin with `flush ruleset` and would also wipe firewalld's tables.
 
 ## Deploy safely `[LAB ONLY]` until reviewed
 

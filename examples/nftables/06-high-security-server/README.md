@@ -45,3 +45,7 @@ There are two interfaces. `mgmt0` carries admin jump hosts only. `wan0` is the s
 - Echo is not answered on the service network. This is a deliberate deviation from RFC 4890 §4.4.1, which says echo must not be dropped. Monitoring must use the management interface.
 - The tripwire can be abused by an attacker who can spoof a peer's address (on-path or same-subnet), causing a one-hour blackhole. Lower the timeout, or remove the tripwire, if that risk is unacceptable.
 - The ruleset complements host-level controls but does not replace them: systemd `IPAddressDeny=`/`IPAddressAllow=`, `RestrictAddressFamilies=`, SELinux or AppArmor network rules (see chapters 05, 06 and 16).
+
+## Functional-test finding
+
+This ruleset has the same output-chain SYN-ACK exception as 02-server (SYNPROXY with output policy drop). See [10.11 §4.1](../../../docs/10-network-security/10.11-nftables-reference-rulesets.md#41-two-synproxy-traps-found-by-the-functional-tests-2026-12-14).
