@@ -110,7 +110,7 @@ Embedded images without bash can be audited offline with `--root /path/to/rootfs
 ## References
 
 See [21.6](21.6-vulnerability-management.md#references), [22](../22-compliance/README.md) and
-`docs/28-bibliography/fragments/21-audit.md`. The primary references are the kernel admin-guide
+`docs/28-bibliography/fragments/21-22.md`. The primary references are the kernel admin-guide
 (`Documentation/admin-guide/sysctl/`, `LSM/`, `tainted-kernels.rst`, `module-signing.rst`,
 `hw-vuln/`), the KSPP recommended settings (<https://kspp.github.io/Recommended_Settings>) and
 `systemd.exec(5)`.
