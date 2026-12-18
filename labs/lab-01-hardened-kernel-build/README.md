@@ -55,17 +55,17 @@ Build dependencies come from the kernel's own packaging: `Build-Depends` in `scr
 
 ```mermaid
 flowchart TD
-  A[cdn.kernel.org<br/>linux-6.12.N.tar.xz + .tar.sign] --> B{xz -cd | gpg --verify<br/>VALIDSIG fingerprint in<br/>Linus/Greg allow-list?}
+  A["cdn.kernel.org<br/>linux-6.12.N.tar.xz + .tar.sign"] --> B{"xz -cd | gpg --verify<br/>VALIDSIG fingerprint in<br/>Linus/Greg allow-list?"}
   B -- no --> X[abort, delete download]
   B -- yes --> C[extract tree]
-  D[/boot/config-$(uname -r)<br/>distro baseline/] --> E[make olddefconfig]
+  D["/boot/config-$(uname -r)<br/>distro baseline"] --> E[make olddefconfig]
   C --> E
-  E --> F[scripts/config: clear vendor cert paths,<br/>LOCALVERSION=-lab01, no debug info]
-  F --> G[merge_config.sh .config<br/>hardening-lab.config + hardening-ARCH.config]
+  E --> F["scripts/config: clear vendor cert paths,<br/>LOCALVERSION=-lab01, no debug info"]
+  F --> G["merge_config.sh .config<br/>hardening-lab.config + hardening-ARCH.config"]
   G --> H[[Value requested ... not in final .config]]
-  G --> I[make -j bindeb-pkg / binrpm-pkg]
-  I --> J[apt/dnf install package<br/>postinst: initramfs + GRUB / kernel-install]
-  J --> K[reboot -> verify.sh:<br/>/boot/config, sig_enforce, /proc/kcore,<br/>kernel-hardening-checker]
+  G --> I["make -j bindeb-pkg / binrpm-pkg"]
+  I --> J["apt/dnf install package<br/>postinst: initramfs + GRUB / kernel-install"]
+  J --> K["reboot -> verify.sh:<br/>/boot/config, sig_enforce, /proc/kcore,<br/>kernel-hardening-checker"]
 ```
 
 Why start from the distro config instead of `defconfig`: the distro config already enables the drivers your VM boots with (virtio, the filesystems, device-mapper) and the distro's LSM choices. `defconfig` is a minimal developer config. It often lacks your root filesystem's driver as a module in an initramfs-friendly form, and it changes dozens of security-relevant defaults at once, so you can no longer attribute a difference to the fragment.

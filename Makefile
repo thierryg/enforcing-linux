@@ -19,7 +19,7 @@ SH_SCRIPTS    = $(shell find $(ROOT)/scripts $(ROOT)/labs $(ROOT)/tests $(ROOT)/
 BOOK_ORDER    = $(shell $(DOCTOOLS) order)
 
 .DEFAULT_GOAL := help
-.PHONY: help docs summary glossary bibliography index linkcheck pdf html prompts-pdf \
+.PHONY: help docs summary glossary bibliography index linkcheck pdf pdf-all html prompts-pdf \
         lint examples audit sanity test deps clean
 
 help: ## Show this help
@@ -46,6 +46,9 @@ linkcheck: ## Check every relative Markdown link and anchor
 
 pdf: glossary bibliography index ## Build the whole book as PDF (build/linux-kernel-security-bible.pdf)
 	@$(PDF_SCRIPT) -e $(ENGINE) -t "$(TITLE)" -o $(BOOK_PDF) $(ROOT)/docs/00-front-matter.md $(BOOK_ORDER)
+
+pdf-all: ## Build ONE PDF from every Markdown file (book + appendices; build/enforcing-linux-complete.pdf)
+	@python3 $(ROOT)/scripts/md2pdf.py -e $(ENGINE)
 
 html: glossary bibliography index ## Build the whole book as a single HTML file
 	@mkdir -p $(BUILD)

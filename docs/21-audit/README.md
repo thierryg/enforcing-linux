@@ -36,15 +36,15 @@ flowchart LR
     L --> D[detect.sh]
     C[(catalog.psv)] --> L
     P[lksaudit<br/>Python twin] --> C
-    L --> R[render.sh<br/>text / JSON / CSV]
+    L --> R["render.sh<br/>text / JSON / CSV"]
     P --> R2[report.py]
   end
   R --> J[(report.json<br/>schema 1.0)]
   R2 --> J
-  J --> G[lksdiff (Go)<br/>drift between runs]
+  J --> G["lksdiff (Go)<br/>drift between runs"]
   J --> RM[remediate.sh<br/>dry-run plan]
-  F[lks-fsscan (Rust)<br/>parallel SUID/WW/caps] -.companion.-> S
-  H[lks-procstatus (C)<br/>caps, NoNewPrivs, seccomp] -.companion.-> L
+  F["lks-fsscan (Rust)<br/>parallel SUID/WW/caps"] -.companion.-> S
+  H["lks-procstatus (C)<br/>caps, NoNewPrivs, seccomp"] -.companion.-> L
   RM -->|--apply, root, typed confirmation<br/>LAB ONLY| HOST[(host)]
 ```
 

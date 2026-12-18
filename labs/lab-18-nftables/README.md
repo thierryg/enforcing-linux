@@ -87,7 +87,7 @@ sequenceDiagram
   alt works
     A->>R: sudo ./run.sh confirm (stop timer)
   else locked out
-    S->>K: after 120 s: flush ruleset; nft -f ruleset.before.nft
+    S->>K: after 120 s: flush ruleset#59; nft -f ruleset.before.nft
   end
 ```
 

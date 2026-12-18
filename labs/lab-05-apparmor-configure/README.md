@@ -34,19 +34,19 @@ Which package ships which tool (from the trixie and noble file lists): `apparmor
 
 ```mermaid
 flowchart TB
-  subgraph boot[Boot-time selection]
+  subgraph boot["Boot-time selection"]
     CFG["CONFIG_LSM (Debian 13):<br/>landlock,lockdown,yama,loadpin,safesetid,<br/>integrity,apparmor,selinux,smack,tomoyo,bpf,ipe"]
     CMD["lsm= (overrides CONFIG_LSM)<br/>security= (legacy, major LSM)<br/>apparmor=0|1"]
     CFG --> ORD[ordered LSM list]
     CMD --> ORD
-    ORD -->|first EXCLUSIVE LSM wins:<br/>apparmor; selinux and smack skipped| ACT["/sys/kernel/security/lsm<br/>lockdown,capability,landlock,yama,<br/>apparmor,tomoyo,bpf,ipe,ima,evm"]
+    ORD -->|"first EXCLUSIVE LSM wins:<br/>apparmor; selinux and smack skipped"| ACT["/sys/kernel/security/lsm<br/>lockdown,capability,landlock,yama,<br/>apparmor,tomoyo,bpf,ipe,ima,evm"]
   end
-  subgraph run[Run time]
-    P[/etc/apparmor.d/*] -->|apparmor_parser -r| K[(kernel policy<br/>/sys/kernel/security/apparmor)]
+  subgraph run["Run time"]
+    P["/etc/apparmor.d/*"] -->|apparmor_parser -r| K[("kernel policy<br/>/sys/kernel/security/apparmor")]
     SYS[apparmor.service at boot] --> P
-    T[lab05-cat] -->|open /etc/debian_version| H[LSM file_open hook] --> K
-    K -->|enforce: -EACCES + DENIED| LOG[kernel log / auditd]
-    K -->|complain: allow + ALLOWED| LOG
+    T[lab05-cat] -->|"open /etc/debian_version"| H[LSM file_open hook] --> K
+    K -->|"enforce: -EACCES + DENIED"| LOG["kernel log / auditd"]
+    K -->|"complain: allow + ALLOWED"| LOG
   end
 ```
 

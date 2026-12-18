@@ -23,12 +23,12 @@ sequenceDiagram
     participant T as target (child)
     participant K as kernel (kernel/seccomp.c)
     participant S as supervisor (parent)
-    T->>K: prctl(NO_NEW_PRIVS); seccomp(SET_MODE_FILTER, NEW_LISTENER)
+    T->>K: prctl(NO_NEW_PRIVS)#59; seccomp(SET_MODE_FILTER, NEW_LISTENER)
     K-->>T: listener fd
-    T->>S: sendmsg(SCM_RIGHTS, listener fd); close(listener)
+    T->>S: sendmsg(SCM_RIGHTS, listener fd)#59; close(listener)
     T->>K: openat("/virtual/hello")
-    K->>K: filter -> USER_NOTIF; seccomp_do_user_notification() sleeps
-    S->>K: poll(); ioctl(NOTIF_RECV)
+    K->>K: filter -> USER_NOTIF#59; seccomp_do_user_notification() sleeps
+    S->>K: poll()#59; ioctl(NOTIF_RECV)
     K-->>S: seccomp_notif{id, pid, data}
     S->>S: pread(/proc/pid/mem, args[1]) -> path
     S->>K: ioctl(NOTIF_ID_VALID, id)

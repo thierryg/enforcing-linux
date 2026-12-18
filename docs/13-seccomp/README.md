@@ -46,21 +46,21 @@ What seccomp does **not** do (detailed in [13.8](13.8-limitations-and-bypasses.m
 
 ```mermaid
 flowchart LR
-    subgraph US[User space]
-      APP[Application / service] -- "prctl(PR_SET_NO_NEW_PRIVS,1)\nseccomp(SECCOMP_SET_MODE_FILTER)" --> K
-      MGR[systemd / runc / crun / bwrap / Chromium / Android zygote] -- installs before execve --> K
-      SUP[Supervisor\nLXD/Incus, sysbox, custom] <-- "listener fd\nNOTIF_RECV / SEND / ADDFD" --> K
+    subgraph US["User space"]
+      APP["Application / service"] -- "prctl(PR_SET_NO_NEW_PRIVS,1)\nseccomp(SECCOMP_SET_MODE_FILTER)" --> K
+      MGR["systemd / runc / crun / bwrap / Chromium / Android zygote"] -- installs before execve --> K
+      SUP["Supervisor\nLXD/Incus, sysbox, custom"] <-- "listener fd\nNOTIF_RECV / SEND / ADDFD" --> K
     end
-    subgraph K[Kernel]
-      ENTRY[syscall entry\nkernel/entry/common.c] --> SC[__secure_computing()\nkernel/seccomp.c]
-      SC --> CACHE{constant-action\nbitmap cache 5.11}
+    subgraph K["Kernel"]
+      ENTRY["syscall entry\nkernel/entry/common.c"] --> SC["__secure_computing()\nkernel/seccomp.c"]
+      SC --> CACHE{"constant-action\nbitmap cache 5.11"}
       CACHE -- hit: ALLOW --> SYS[sys_call_table]
-      CACHE -- miss --> RUN[seccomp_run_filters()\nall stacked filters, BPF JIT]
-      RUN --> ACT{lowest-precedence-value\naction wins}
+      CACHE -- miss --> RUN["seccomp_run_filters()\nall stacked filters, BPF JIT"]
+      RUN --> ACT{"lowest-precedence-value\naction wins"}
       ACT -- ALLOW / LOG --> SYS
       ACT -- ERRNO --> RET[return -errno]
       ACT -- TRAP --> SIG[SIGSYS]
-      ACT -- KILL_* --> KILL[kill thread/process]
+      ACT -- KILL_* --> KILL["kill thread/process"]
       ACT -- TRACE --> PT[ptrace stop]
       ACT -- USER_NOTIF --> SUP
     end

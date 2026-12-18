@@ -51,17 +51,17 @@ The `ansible.posix` collection: `ansible-galaxy collection install ansible.posix
 ```mermaid
 flowchart LR
   A[audit<br/>lks-audit -m kernel,network -f json<br/>or lab 22 audit.sh --json] --> J[(audit-before.json)]
-  J --> P[plan.py plan<br/>+ exclude.conf<br/>+ catalog.psv]
-  P --> PJ[(plan.json<br/>actions / manual / already_ok)]
+  J --> P["plan.py plan<br/>+ exclude.conf<br/>+ catalog.psv"]
+  P --> PJ[("plan.json<br/>actions / manual / already_ok")]
   P --> D[(99-lks-lab24.conf<br/>deterministic)]
   D --> DR[dry-run<br/>diff -u vs installed]
-  DR -->|--apply + VM guard + root| AP[apply<br/>record runtime values<br/>install -m 0644<br/>sysctl -p dropin]
-  AP --> RB[(rollback/<br/>runtime.tsv, .prev)]
+  DR -->|"--apply + VM guard + root"| AP[apply<br/>record runtime values<br/>install -m 0644<br/>sysctl -p dropin]
+  AP --> RB[("rollback/<br/>runtime.tsv, .prev")]
   AP --> RA[re-audit] --> J2[(audit-after.json)]
   J & J2 --> R[plan.py diff] --> MD[(report.md)]
   PJ -.same plan.-> ANS[ansible-sysctl.yml]
-  CI[ci/github-actions.yml<br/>disposable KVM guest] -.runs.-> A
-  RB -.cleanup.sh.-> ROLL[restore values<br/>remove drop-in]
+  CI["ci/github-actions.yml<br/>disposable KVM guest"] -.runs.-> A
+  RB -. "cleanup.sh" .-> ROLL[restore values<br/>remove drop-in]
 ```
 
 ## 5. Source code
