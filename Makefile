@@ -47,8 +47,8 @@ linkcheck: ## Check every relative Markdown link and anchor
 pdf: glossary bibliography index ## Build the whole book as PDF (build/linux-kernel-security-bible.pdf)
 	@$(PDF_SCRIPT) -e $(ENGINE) -t "$(TITLE)" -o $(BOOK_PDF) $(ROOT)/docs/00-front-matter.md $(BOOK_ORDER)
 
-pdf-all: ## Build ONE PDF from every Markdown file (book + appendices; build/enforcing-linux-complete.pdf)
-	@python3 $(ROOT)/scripts/md2pdf.py -e $(ENGINE)
+pdf-all: ## Build ONE PDF from every Markdown file (book + appendices; docs/enforcing-linux-complete.pdf)
+	@python3 $(ROOT)/docs/md2pdf.py -e $(ENGINE)
 
 html: glossary bibliography index ## Build the whole book as a single HTML file
 	@mkdir -p $(BUILD)

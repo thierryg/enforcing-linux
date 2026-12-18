@@ -41,7 +41,7 @@ references/  research inputs (owner notes — unverified, checked in docs/04-lsm
 make help          # list targets
 make docs          # regenerate glossary, bibliography, index, SUMMARY.md; check links
 make pdf           # build/linux-kernel-security-bible.pdf   (pandoc + xelatex/lualatex/weasyprint/chrome)
-make pdf-all       # build/enforcing-linux-complete.pdf: every .md file, Mermaid rendered (scripts/md2pdf.py)
+make pdf-all       # docs/enforcing-linux-complete.pdf: every .md file, Mermaid rendered (docs/md2pdf.py)
 make html          # build/linux-kernel-security-bible.html
 make lint          # shellcheck + py_compile
 make examples      # compile every example (kernel modules against /lib/modules/$(uname -r)/build)

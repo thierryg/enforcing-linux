@@ -6,10 +6,10 @@ every other Markdown file follows as appendices grouped by top-level directory
 (project files, configs/, labs/, examples/, status/, prompts/, references/ ...).
 
 Usage:
-    scripts/md2pdf.py                         # whole repository -> build/enforcing-linux-complete.pdf
-    scripts/md2pdf.py -o out.pdf a.md b.md    # only the given files, in that order
-    scripts/md2pdf.py -e weasyprint           # force an engine
-    scripts/md2pdf.py --mermaid code          # keep Mermaid blocks as code (no rendering)
+    docs/md2pdf.py                            # whole repository -> docs/enforcing-linux-complete.pdf
+    docs/md2pdf.py -o out.pdf a.md b.md       # only the given files, in that order
+    docs/md2pdf.py -e weasyprint              # force an engine
+    docs/md2pdf.py --mermaid code             # keep Mermaid blocks as code (no rendering)
 
 Engines: auto (default) | lualatex | xelatex | weasyprint | chrome.
 auto = first available of lualatex, xelatex, weasyprint, chrome.
@@ -41,7 +41,7 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUT = ROOT / "build" / "enforcing-linux-complete.pdf"
+DEFAULT_OUT = ROOT / "docs" / "enforcing-linux-complete.pdf"
 DEFAULT_TITLE = "Linux Kernel Security & System Hardening — Complete Repository"
 
 SKIP_DIRS = {".git", "build", "node_modules", "target", "__pycache__", ".venv", "venv"}
